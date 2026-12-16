@@ -65,3 +65,19 @@ Safe gating by mode. Dry run and guide never execute. Background and drive execu
 New endpoints. Visual state, visual stream, visual crop, temporal mark, audio stream, intent feed and plan cancel sit beside the existing stream, voice, frame, browser and action endpoints. Playwright, PyAutoGUI, visible mouse, real typing, companion cursor and relay integration remain in place.
 
 Proof. Run proof_stream_audio.py for rehearsal numbers covering frame counts, deduplication, bytes saved, frame age, temporal phases, crop, audio tokens, partial intent, early plans, cancellation and barge in. No PC install or PC test runs until Zenas gives the go.
+
+Version 4.2.0 concurrent model and execution
+
+Phoenix Vision now runs a persistent asynchronous event driven runtime. Screen capture, audio capture, multimodal streaming, safety checking, action control and observation are separate workers. They communicate through bounded queues carrying timestamped events. Capture and hearing keep flowing while the model reasons and while desktop actions execute. The model consumes coalesced latest sight and speech instead of waiting for a complete screenshot action cycle.
+
+Stale sight cannot accumulate. Visual and model queues keep latest state, discard obsolete intermediate frames, retain compact timing summaries for transitions, and report depth, discarded stale frames and frame age. Click, typing and other precise actions pass a frame age gate before execution. A slow model with fast capture therefore reacts to current sight, not sight from seconds ago.
+
+Actions are scheduled by priority. Stop and correction work outrank user work, and user work outranks background work. A newer instruction can arrive while the current task is still running. Barge in and direction change cancel queued old generation work immediately. Safety checks every proposal for mode, generation, blocked terms, visible control and frame age. Dry run and guide never execute. Reversible early steps can start while speech continues. Risky steps wait for final speech outside full takeover. Full takeover executes the voice command as given once Zenas arms it.
+
+The observer watches continuous screen change after each action. It records before, transition and result timing, verifies expected labels, detects forbidden or missing result state, queues correction actions, and queues the next recovery step after a correction succeeds. Executor failure also enters the correction loop with bounded retries.
+
+Direct desktop interaction stays in place. Visible mouse movement, real typing, keyboard control, PyAutoGUI, native Windows fallback, Playwright browser control, companion cursor state and relay submission all feed the same guarded action path. Terminal interaction is not part of the control path.
+
+New endpoints cover concurrent state, start, stop, instruction, action and interrupt. State reports worker health, queue depth, stale frames discarded, maximum frame age, action latency, safety decisions and verification results. Runtime state persists locally in compact form.
+
+Proof. Run proof_concurrent.py for the rehearsal scenario. It hears an instruction while speech continues, starts Photoshop before the sentence ends, observes loading and controls, moves and clicks, observes the result during operation, corrects a wrong tool mistake, accepts the next instruction while busy, cancels on barge in, and measures queue depth, stale discard, frame age, action latency and verification. No PC install or PC test runs until Zenas gives the go.

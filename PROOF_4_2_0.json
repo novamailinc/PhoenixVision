@@ -1,0 +1,370 @@
+{
+  "ok": true,
+  "version": "4.2.0",
+  "rehearsal_only": true,
+  "pc_install_or_test": false,
+  "scenario": {
+    "instruction_heard_while_speaking": true,
+    "early_action_before_sentence_end": true,
+    "early_action_delay_ms": 77.12,
+    "app_loading_observed": true,
+    "controls_recognized": true,
+    "cursor_moved_and_clicked": true,
+    "result_observed_during_operation": true,
+    "mistake_detected_and_corrected": true,
+    "remove_attempts": 2,
+    "next_instruction_accepted_while_busy": true,
+    "barge_in_cancelled": {
+      "ok": true,
+      "interrupted": true,
+      "reason": "user changed direction",
+      "generation": 5,
+      "removed_actions": 0,
+      "removed_model_wakes": 1,
+      "removed_safety": 0,
+      "barge_in": true
+    },
+    "final_labels": [
+      "Photoshop",
+      "Image",
+      "Subject Selected",
+      "Transparent Layer",
+      "Layers",
+      "Layers Panel"
+    ],
+    "actions_executed": [
+      "launch_app",
+      "move",
+      "click_element",
+      "click_element",
+      "click_element",
+      "hover",
+      "scroll",
+      "move"
+    ]
+  },
+  "metrics": {
+    "instructions": 6,
+    "partial_instructions": 1,
+    "early_actions": 1,
+    "actions_proposed": 6,
+    "actions_executed": 8,
+    "actions_failed": 0,
+    "interruptions": 1,
+    "barge_ins": 1,
+    "next_instruction_while_busy": 4,
+    "model_calls": 13,
+    "model_errors": 0,
+    "capture_errors": 0,
+    "audio_errors": 0,
+    "overlap_events": 352,
+    "max_frame_age_at_action_ms": 295.3251510001719,
+    "stale_frames_discarded": 362,
+    "stale_events_discarded": 570,
+    "events_discarded": 610,
+    "max_queue_depth": 32,
+    "max_frame_age_ms": 295.325,
+    "average_action_latency_ms": 78.063,
+    "max_action_latency_ms": 352.931,
+    "verification": {
+      "verified": 7,
+      "failed": 1,
+      "corrections": 1,
+      "pending": 0
+    }
+  },
+  "queues": {
+    "visual": {
+      "capacity": 4,
+      "depth": 4,
+      "max_depth": 4,
+      "offered": 415,
+      "accepted": 415,
+      "discarded": 398,
+      "discarded_stale": 362,
+      "oldest_age_ms": 65.724,
+      "max_consumed_age_ms": 7.997
+    },
+    "audio": {
+      "capacity": 32,
+      "depth": 0,
+      "max_depth": 1,
+      "offered": 2,
+      "accepted": 2,
+      "discarded": 0,
+      "discarded_stale": 0,
+      "oldest_age_ms": 0,
+      "max_consumed_age_ms": 50.799
+    },
+    "model": {
+      "capacity": 4,
+      "depth": 0,
+      "max_depth": 2,
+      "offered": 17,
+      "accepted": 17,
+      "discarded": 4,
+      "discarded_stale": 0,
+      "oldest_age_ms": 0,
+      "max_consumed_age_ms": 54.178
+    },
+    "safety": {
+      "capacity": 32,
+      "depth": 0,
+      "max_depth": 2,
+      "offered": 8,
+      "accepted": 8,
+      "discarded": 0,
+      "discarded_stale": 0,
+      "oldest_age_ms": 0,
+      "max_consumed_age_ms": 0.269
+    },
+    "observer": {
+      "capacity": 32,
+      "depth": 1,
+      "max_depth": 32,
+      "offered": 415,
+      "accepted": 415,
+      "discarded": 208,
+      "discarded_stale": 208,
+      "oldest_age_ms": 0.143,
+      "max_consumed_age_ms": 3.897
+    },
+    "actions": {
+      "capacity": 32,
+      "depth": 0,
+      "max_depth": 2,
+      "offered": 8,
+      "accepted": 8,
+      "discarded": 0
+    }
+  },
+  "workers": {
+    "screen_capture": {
+      "running": true,
+      "name": "phoenix screen capture"
+    },
+    "audio_capture": {
+      "running": true,
+      "name": "phoenix audio capture"
+    },
+    "multimodal_stream": {
+      "running": true,
+      "name": "phoenix multimodal stream"
+    },
+    "safety_controller": {
+      "running": true,
+      "name": "phoenix safety controller"
+    },
+    "action_controller": {
+      "running": true,
+      "name": "phoenix action controller"
+    },
+    "observer": {
+      "running": true,
+      "name": "phoenix observer"
+    }
+  },
+  "safety": {
+    "mode": "drive",
+    "max_frame_age_ms": 750.0,
+    "checked": 8,
+    "allowed": 8,
+    "rejected": 0,
+    "waiting_final": 0,
+    "stale_rejected": 0,
+    "recent": [
+      {
+        "decision": "allow",
+        "reason": "",
+        "action_type": "launch_app",
+        "instruction_id": "photoshop task",
+        "generation": 1,
+        "frame_age_ms": 5.349
+      },
+      {
+        "decision": "allow",
+        "reason": "",
+        "action_type": "move",
+        "instruction_id": "photoshop task",
+        "generation": 1,
+        "frame_age_ms": 10.378
+      },
+      {
+        "decision": "allow",
+        "reason": "",
+        "action_type": "click_element",
+        "instruction_id": "photoshop task",
+        "generation": 1,
+        "frame_age_ms": 10.437
+      },
+      {
+        "decision": "allow",
+        "reason": "",
+        "action_type": "click_element",
+        "instruction_id": "photoshop task",
+        "generation": 1,
+        "frame_age_ms": 0.252
+      },
+      {
+        "decision": "allow",
+        "reason": "",
+        "action_type": "click_element",
+        "instruction_id": "photoshop task",
+        "generation": 1,
+        "frame_age_ms": 0.271
+      },
+      {
+        "decision": "allow",
+        "reason": "",
+        "action_type": "hover",
+        "instruction_id": "layers task",
+        "generation": 2,
+        "frame_age_ms": 1.11
+      },
+      {
+        "decision": "allow",
+        "reason": "",
+        "action_type": "scroll",
+        "instruction_id": "scroll task",
+        "generation": 3,
+        "frame_age_ms": 6.242
+      },
+      {
+        "decision": "allow",
+        "reason": "",
+        "action_type": "move",
+        "instruction_id": "show task",
+        "generation": 6,
+        "frame_age_ms": 68.464
+      }
+    ]
+  },
+  "observer": {
+    "pending": 0,
+    "verified": 7,
+    "failed": 1,
+    "corrections": 1,
+    "transitions_observed": 8,
+    "recent": [
+      {
+        "action_id": "action 1",
+        "instruction_id": "photoshop task",
+        "action_type": "launch_app",
+        "result": "verified",
+        "detail": "expected state visible",
+        "saw_transition": true,
+        "elapsed_ms": 72.617,
+        "retry": 0
+      },
+      {
+        "action_id": "action 3",
+        "instruction_id": "photoshop task",
+        "action_type": "move",
+        "result": "verified",
+        "detail": "screen transition observed",
+        "saw_transition": true,
+        "elapsed_ms": 8.317,
+        "retry": 0
+      },
+      {
+        "action_id": "action 4",
+        "instruction_id": "photoshop task",
+        "action_type": "click_element",
+        "result": "failed",
+        "detail": "forbidden state still visible",
+        "saw_transition": true,
+        "elapsed_ms": 455.534,
+        "retry": 0,
+        "correction": {
+          "action": {
+            "type": "click_element",
+            "name": "Subject",
+            "requires_label": "Subject"
+          },
+          "expected_labels": [
+            "Subject Selected"
+          ],
+          "verify_timeout_ms": 1000,
+          "followup": {
+            "action": {
+              "type": "click_element",
+              "name": "Remove Background",
+              "requires_label": "Remove Background"
+            },
+            "expected_labels": [
+              "Transparent Layer"
+            ],
+            "verify_timeout_ms": 1000
+          }
+        }
+      },
+      {
+        "action_id": "action 9",
+        "instruction_id": "photoshop task",
+        "action_type": "click_element",
+        "result": "verified",
+        "detail": "expected state visible",
+        "saw_transition": true,
+        "elapsed_ms": 8.286,
+        "retry": 1,
+        "followup": {
+          "action": {
+            "type": "click_element",
+            "name": "Remove Background",
+            "requires_label": "Remove Background"
+          },
+          "expected_labels": [
+            "Transparent Layer"
+          ],
+          "verify_timeout_ms": 1000
+        }
+      },
+      {
+        "action_id": "action 10",
+        "instruction_id": "photoshop task",
+        "action_type": "click_element",
+        "result": "verified",
+        "detail": "expected state visible",
+        "saw_transition": true,
+        "elapsed_ms": 4.709,
+        "retry": 2
+      },
+      {
+        "action_id": "action 13",
+        "instruction_id": "layers task",
+        "action_type": "hover",
+        "result": "verified",
+        "detail": "expected state visible",
+        "saw_transition": true,
+        "elapsed_ms": 359.49,
+        "retry": 0
+      },
+      {
+        "action_id": "action 14",
+        "instruction_id": "scroll task",
+        "action_type": "scroll",
+        "result": "verified",
+        "detail": "screen transition observed",
+        "saw_transition": true,
+        "elapsed_ms": 6.545,
+        "retry": 0
+      },
+      {
+        "action_id": "action 17",
+        "instruction_id": "show task",
+        "action_type": "move",
+        "result": "verified",
+        "detail": "screen transition observed",
+        "saw_transition": true,
+        "elapsed_ms": 9.475,
+        "retry": 0
+      }
+    ]
+  },
+  "visual": {
+    "frames_seen": 415,
+    "latest_age_ms": 0.191,
+    "transitions_seen": 59
+  },
+  "model_calls": 13
+}

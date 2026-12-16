@@ -37,14 +37,17 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 try:
     from phoenixstream import VisualStreamEngine, plan_crop, crop_point_to_screen
     from phoenixaudio import StreamedAudioEngine
+    from phoenixconcurrent import ConcurrentController, ConcurrentRuntime
 except Exception:  # pragma: no cover
     VisualStreamEngine = None  # type: ignore
     StreamedAudioEngine = None  # type: ignore
+    ConcurrentController = None  # type: ignore
+    ConcurrentRuntime = None  # type: ignore
     plan_crop = None  # type: ignore
     crop_point_to_screen = None  # type: ignore
 
 
-VERSION = "4.1.0"
+VERSION = "4.2.0"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -1853,6 +1856,7 @@ class BridgeState:
             "prefer_hardware_encoder": False,
             "audio_mode": "guide",
             "require_wake": False,
+            "max_frame_age_ms": 750,
         }
     )
     latest_frame_png: bytes = b""
@@ -1875,6 +1879,7 @@ class BridgeState:
     visual_engine: Any = field(default_factory=lambda: VisualStreamEngine() if VisualStreamEngine else None)
     audio_engine: Any = field(default_factory=lambda: StreamedAudioEngine() if StreamedAudioEngine else None)
     browser_controller: Any = None
+    concurrent_controller: Any = None
     browser_profile_dir: Optional[Path] = None
     lock: threading.RLock = field(default_factory=threading.RLock)
 
@@ -2086,6 +2091,7 @@ class BridgeState:
                 "prefer_hardware_encoder",
                 "audio_mode",
                 "require_wake",
+                "max_frame_age_ms",
             ):
                 if key in payload:
                     merged[key] = payload[key]
@@ -2128,6 +2134,10 @@ class BridgeState:
                 raise ValueError("audio mode is invalid")
             merged["audio_mode"] = audio_mode
             merged["require_wake"] = bool(merged.get("require_wake", False))
+            max_frame_age = float(merged.get("max_frame_age_ms", 750))
+            if max_frame_age < 100 or max_frame_age > 5000:
+                raise ValueError("max frame age must be from 100 to 5000 milliseconds")
+            merged["max_frame_age_ms"] = max_frame_age
             if self.audio_engine is not None:
                 self.audio_engine.planner.set_mode(audio_mode)
                 self.audio_engine.require_wake = merged["require_wake"]
@@ -2351,7 +2361,141 @@ class BridgeState:
             "stream_stats": dict(self.stream_stats),
             "visual_stream": self.visual_engine.state() if self.visual_engine else None,
             "audio_stream": self.audio_engine.state() if self.audio_engine else None,
+            "concurrent_runtime": self.concurrent_state(start=False),
         }
+
+
+    def _concurrent_executor(self, action: Dict[str, Any]) -> Dict[str, Any]:
+        # Direct desktop execution. Mouse, keyboard, visible movement,
+        # real typing and Playwright browser actions all pass through the
+        # same guarded perform path used by the bridge.
+        return self.perform(action)
+
+    def _concurrent_screen_source(self):
+        # The capture worker owns this generator. It yields compact latest
+        # sight metadata while the visual stream carries image packets.
+        while True:
+            if not self.refresh_armed():
+                time.sleep(0.25)
+                yield {"phase": "live", "labels": [], "changed": False, "active_window": {}}
+                continue
+            packet = self.visual_context_packet(force=False)
+            if packet is None:
+                metadata = self.visual_engine.state() if self.visual_engine else {}
+                yield {
+                    "phase": "live",
+                    "labels": [str(item.get("name", "")) for item in self.backend.elements() if item.get("name")][:80],
+                    "changed": False,
+                    "active_window": self.backend.active_window(),
+                    "cursor": {"x": self.backend.cursor()[0], "y": self.backend.cursor()[1]},
+                    "companion_cursor": {"state": "working" if self.action_count else "idle", "x": self.backend.cursor()[0], "y": self.backend.cursor()[1]},
+                    "visual_stream": metadata,
+                }
+            else:
+                metadata = packet.metadata()
+                yield {
+                    **metadata,
+                    "labels": [str(item.get("name", "")) for item in self.backend.elements() if item.get("name")][:80],
+                    "active_window": self.backend.active_window(),
+                    "cursor": {"x": self.backend.cursor()[0], "y": self.backend.cursor()[1]},
+                    "companion_cursor": {"state": "working", "x": self.backend.cursor()[0], "y": self.backend.cursor()[1]},
+                    "signature": metadata.get("sha256", ""),
+                    "captured_epoch": metadata.get("captured_at_epoch"),
+                }
+            time.sleep(max(0.02, 1.0 / float(self.settings.get("stream_fps", 15))))
+
+    def concurrent_controller_or_none(self, start: bool = False) -> Any:
+        if ConcurrentController is None or ConcurrentRuntime is None:
+            return None
+        if self.concurrent_controller is None:
+            mode = "full_takeover" if self.full_takeover else str(self.settings.get("audio_mode", "drive"))
+            runtime = ConcurrentRuntime(
+                executor=self._concurrent_executor,
+                screen_source=self._concurrent_screen_source,
+                mode=mode,
+                max_frame_age_ms=float(self.settings.get("max_frame_age_ms", 750)),
+                state_path=(self.audit_path.parent / "concurrent_state.json") if self.audit_path else None,
+            )
+            self.concurrent_controller = ConcurrentController(runtime)
+        if start:
+            self.concurrent_controller.start()
+            self.start_frame_pump()
+        return self.concurrent_controller
+
+    def concurrent_state(self, start: bool = False) -> Dict[str, Any]:
+        controller = self.concurrent_controller_or_none(start=start)
+        if controller is None:
+            return {"ok": False, "running": False, "error": "concurrent runtime unavailable"}
+        return controller.state()
+
+    def concurrent_start(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        self.require_scope(("view", "voice", "control", "full"))
+        payload = payload or {}
+        if payload.get("mode"):
+            self.settings["audio_mode"] = str(payload["mode"])
+        controller = self.concurrent_controller_or_none(start=False)
+        if controller is None:
+            raise RuntimeError("concurrent runtime unavailable")
+        if payload.get("mode"):
+            controller.set_mode(str(payload["mode"]))
+        elif self.full_takeover:
+            controller.set_mode("full_takeover")
+        state = controller.start()
+        self.start_frame_pump()
+        self.audit("concurrent_started", {"mode": controller.runtime.safety.mode})
+        return {"ok": True, "concurrent_runtime": state}
+
+    def concurrent_stop(self) -> Dict[str, Any]:
+        self.require_scope(("view", "voice", "control", "full"))
+        controller = self.concurrent_controller_or_none(start=False)
+        if controller is None:
+            return {"ok": True, "running": False}
+        state = controller.stop()
+        self.audit("concurrent_stopped", {})
+        return {"ok": True, "concurrent_runtime": state}
+
+    def concurrent_instruction(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("voice", "control", "full"))
+        controller = self.concurrent_controller_or_none(start=True)
+        if controller is None:
+            raise RuntimeError("concurrent runtime unavailable")
+        if self.full_takeover:
+            controller.set_mode("full_takeover")
+        actions = payload.get("actions") if isinstance(payload.get("actions"), list) else None
+        result = controller.submit_instruction(
+            str(payload.get("text", "")),
+            partial=bool(payload.get("partial", False)),
+            actions=actions,
+            priority=int(payload.get("priority", 20)),
+            source=str(payload.get("source", "relay")),
+            instruction_id=str(payload.get("instruction_id", "")),
+        )
+        self.audit("concurrent_instruction", {"partial": bool(payload.get("partial", False)), "chars": len(str(payload.get("text", "")))})
+        return {**result, "concurrent_runtime": controller.state()}
+
+    def concurrent_action(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("control", "full"))
+        controller = self.concurrent_controller_or_none(start=True)
+        if controller is None:
+            raise RuntimeError("concurrent runtime unavailable")
+        action = payload.get("action") if isinstance(payload.get("action"), dict) else payload
+        kwargs = {key: payload[key] for key in ("priority", "instruction_id", "expected_labels", "forbidden_labels", "correction", "verify_timeout_ms", "final") if key in payload}
+        result = controller.propose_action(dict(action), **kwargs)
+        return {**result, "concurrent_runtime": controller.state()}
+
+    def concurrent_interrupt(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        self.require_scope(("voice", "control", "full"))
+        payload = payload or {}
+        controller = self.concurrent_controller_or_none(start=False)
+        if controller is None:
+            return {"ok": True, "interrupted": False}
+        if payload.get("barge_in"):
+            result = controller.barge_in(str(payload.get("reason", "barge in")))
+            self.backend.stop_speaking()
+        else:
+            result = controller.interrupt(str(payload.get("reason", "interrupt")))
+        self.audit("concurrent_interrupt", {"barge_in": bool(payload.get("barge_in"))})
+        return {**result, "concurrent_runtime": controller.state()}
 
     def _privacy_rectangles(self, info: ScreenInfo) -> List[Dict[str, int]]:
         rectangles = list(self.privacy_zones)
@@ -2430,6 +2574,15 @@ class BridgeState:
             packet = self.visual_context_packet(force=first)
             first = False
             if packet is not None:
+                if self.concurrent_controller is not None:
+                    metadata = packet.metadata()
+                    self.concurrent_controller.feed_frame({
+                        **metadata,
+                        "labels": [str(item.get("name", "")) for item in self.backend.elements() if item.get("name")][:80],
+                        "active_window": self.backend.active_window(),
+                        "cursor": {"x": self.backend.cursor()[0], "y": self.backend.cursor()[1]},
+                        "signature": metadata.get("sha256", ""),
+                    })
                 yield {"event": "frame", "metadata": packet.metadata(),
                        "image_base64": base64.b64encode(packet.data).decode("ascii")}
             else:
@@ -2457,9 +2610,20 @@ class BridgeState:
         for event in events:
             if event.get("event") == "barge_in":
                 self.backend.stop_speaking()
+                if self.concurrent_controller is not None:
+                    self.concurrent_controller.barge_in("voice barge in")
             if event.get("event") == "stop":
+                if self.concurrent_controller is not None:
+                    self.concurrent_controller.interrupt("voice stop phrase")
                 self.disarm("voice stop phrase")
-        return {"ok": True, "events": events, "audio_stream": self.audio_engine.state()}
+            if self.concurrent_controller is not None and event.get("text"):
+                self.concurrent_controller.submit_instruction(
+                    str(event["text"]),
+                    partial=event.get("event") != "final",
+                    source="audio",
+                )
+        return {"ok": True, "events": events, "audio_stream": self.audio_engine.state(),
+                "concurrent_runtime": self.concurrent_state(start=False)}
 
     def audio_stream_events(self, seconds: float = 30, require_wake: bool = False):
         if self.audio_engine is None:
@@ -3734,6 +3898,8 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                             break
                 elif parsed.path == "/visual_state":
                     self._send_json(200, state.visual_state())
+                elif parsed.path == "/concurrent_state":
+                    self._send_json(200, {"ok": True, "concurrent_runtime": state.concurrent_state(start=False)})
                 elif parsed.path == "/temporal":
                     self._send_json(200, {"ok": True, "temporal": state.visual_engine.temporal.state() if state.visual_engine else None})
                 elif parsed.path in ("/visual_stream", "/audio_stream"):
@@ -3875,6 +4041,16 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                     result = state.audio_feed(payload)
                 elif parsed.path == "/plan_cancel":
                     result = state.plan_cancel(str(payload.get("reason", "manual cancel")))
+                elif parsed.path == "/concurrent/start":
+                    result = state.concurrent_start(payload)
+                elif parsed.path == "/concurrent/stop":
+                    result = state.concurrent_stop()
+                elif parsed.path == "/concurrent/instruction":
+                    result = state.concurrent_instruction(payload)
+                elif parsed.path == "/concurrent/action":
+                    result = state.concurrent_action(payload)
+                elif parsed.path == "/concurrent/interrupt":
+                    result = state.concurrent_interrupt(payload)
                 elif parsed.path == "/clear_overlay":
                     state.backend.clear_overlay()
                     result = {"ok": True, "cleared": True}
@@ -4120,6 +4296,21 @@ class Client:
 
     def visual_crop(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         return self.json("POST", "/visual_crop", payload)
+
+    def concurrent_state(self) -> Dict[str, Any]:
+        return self.json("GET", "/concurrent_state")
+
+    def concurrent_start(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return self.json("POST", "/concurrent/start", payload or {})
+
+    def concurrent_instruction(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self.json("POST", "/concurrent/instruction", payload)
+
+    def concurrent_action(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self.json("POST", "/concurrent/action", payload)
+
+    def concurrent_interrupt(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return self.json("POST", "/concurrent/interrupt", payload or {})
 
 
 def annotate_frame(path: Path, grid: int) -> None:
