@@ -18,7 +18,24 @@ jobs:
       - name: Test Phoenix Vision
         run: python -m unittest discover -s tests
       - name: Build EXE
-        run: pyinstaller --onefile --name PhoenixVision --collect-all playwright --collect-all pyautogui --hidden-import PIL --hidden-import websockets phoenix_vision_app.py
+        run: pyinstaller --onefile --name PhoenixVision --collect-all playwright --collect-all pyautogui --hidden-import PIL --hidden-import websockets --hidden-import phoenix_console --hidden-import phoenixvision --hidden-import agent --add-data "engine;engine" --add-data "cloudflare;cloudflare" phoenix_vision_app.py
+      - name: Smoke test EXE localhost
+        shell: pwsh
+        run: |
+          $env:PHOENIX_GATE = 'smoke-test-gate'
+          $env:PHOENIX_NO_BROWSER = '1'
+          $process = Start-Process .\dist\PhoenixVision.exe -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            try {
+              $response = Invoke-WebRequest http://127.0.0.1:8766/ -UseBasicParsing -TimeoutSec 2
+              if ($response.StatusCode -eq 200 -and $response.Content -match 'Phoenix Vision') { $ok = $true; break }
+            } catch {}
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $ok) { throw 'Phoenix Vision EXE did not stay alive on localhost 8766' }
+          Write-Host 'Phoenix Vision EXE stayed alive and served card UI on localhost 8766'
+          Stop-Process -Id $process.Id -Force
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
