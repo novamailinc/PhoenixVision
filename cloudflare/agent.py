@@ -24,7 +24,17 @@ async def main():
                 except Exception:
                     await asyncio.sleep(1)
                 await asyncio.sleep(0.05)
+        async def audio_tokens():
+            while True:
+                try:
+                    req = urllib.request.Request('http://127.0.0.1:8765/audio_tokens?seconds=2&require_wake=0', headers={'Authorization':'Bearer '+engine_token,'User-Agent':'Mozilla/5.0 PhoenixVision/1.0'})
+                    with urllib.request.urlopen(req, timeout=10) as response:
+                        payload = json.loads(response.read())
+                    await ws.send(json.dumps({'type':'audio_tokens','tokens':payload.get('tokens',[])}))
+                except Exception:
+                    await asyncio.sleep(1)
         task = asyncio.create_task(frames())
+        audio_task = asyncio.create_task(audio_tokens())
         try:
             async for raw in ws:
                 msg = json.loads(raw)
@@ -39,6 +49,6 @@ async def main():
                 except Exception as exc:
                     await ws.send(json.dumps({'id':msg['id'],'status':502,'body':json.dumps({'ok':False,'error':str(exc)}),'content_type':'application/json'}))
         finally:
-            task.cancel()
+            task.cancel(); audio_task.cancel()
 if __name__ == '__main__':
     asyncio.run(main())
