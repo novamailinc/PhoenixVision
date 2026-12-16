@@ -12,7 +12,7 @@ async def main():
     args = parser.parse_args()
     gate = Path(args.token_file).read_text(encoding='utf-8-sig').strip()
     engine_token = Path(args.engine_token_file).read_text(encoding='utf-8-sig').strip()
-    headers = {'Authorization': 'Bearer ' + gate}
+    headers = {'Authorization': 'Bearer ' + gate, 'User-Agent': 'Mozilla/5.0 PhoenixVision/1.0'}
     async with websockets.connect(args.relay.rstrip('/') + '/agent', additional_headers=headers, ping_interval=10, ping_timeout=20) as ws:
         async def frames():
             while True:

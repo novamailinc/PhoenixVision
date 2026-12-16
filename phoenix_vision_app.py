@@ -18,7 +18,7 @@ def ensure_files():
     if not gate.exists():
         print('Phoenix Vision pairing')
         code = input('Enter the one time pairing code from Phoenix: ').strip()
-        req = urllib.request.Request(RELAY + '/pair/redeem', data=json.dumps({'code':code}).encode(), headers={'Content-Type':'application/json'})
+        req = urllib.request.Request(RELAY + '/pair/redeem', data=json.dumps({'code':code}).encode(), headers={'Content-Type':'application/json','User-Agent':'Mozilla/5.0 PhoenixVision/1.0'})
         with urllib.request.urlopen(req, timeout=30) as response:
             result = json.loads(response.read())
         gate.write_text(result['gate'], encoding='ascii')
