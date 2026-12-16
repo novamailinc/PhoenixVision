@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.log
+token.txt
+audit.jsonl
+STOP
+data/
+proof/
+live/
+dist/
