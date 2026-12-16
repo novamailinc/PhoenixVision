@@ -34,3 +34,7 @@ Needed from Zenas
 The exact subdomain he wants.
 Cloudflare Access approval for that subdomain.
 Tunnel token through secure entry when the tunnel is created.
+
+Free subdomain route
+
+Zenas owns no domain. Phoenix Vision uses cursor.kilomene1960.workers.dev as the free gated Cloudflare subdomain. The PC agent connects outbound by secure WebSocket to that relay. Phoenix connects to the same gated relay. No domain purchase. No SSH. No Tailscale.
