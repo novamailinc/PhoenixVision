@@ -1,51 +1,48 @@
-$ErrorActionPreference = 'Stop'
-$InstallDir = $PSScriptRoot
-$DataDir = Join-Path $InstallDir 'data'
-$ConfigPath = Join-Path $DataDir 'config.json'
-$Port = 8765
-if (Test-Path $ConfigPath) {
-  $Config = Get-Content $ConfigPath -Raw | ConvertFrom-Json
-  if ($Config.port) { $Port = [int]$Config.port }
+$ErrorActionPreference = 'Continue'
+$Root = Split-Path -Parent $PSScriptRoot
+$Data = Join-Path $Root 'data'
+New-Item -ItemType Directory -Force -Path $Data | Out-Null
+$Python = (Get-Command py -ErrorAction SilentlyContinue).Source
+if (-not $Python) { $Python = (Get-Command python -ErrorAction SilentlyContinue).Source }
+if (-not $Python) {
+  Write-Host 'Python was not found. Installing Python with winget.'
+  winget install --id Python.Python.3.12 --exact --silent --accept-package-agreements --accept-source-agreements
+  $Python = (Get-Command py -ErrorAction SilentlyContinue).Source
 }
+if (-not $Python) { throw 'Python could not be installed automatically.' }
 
-try {
-  $Health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
-  if ($Health.ok) {
-    Write-Host 'Phoenix Vision is already running.'
-    exit 0
+cmd.exe /c "`"$Python`" -3 -c ""import pyautogui, PIL, playwright"" >nul 2>nul"
+if ($LASTEXITCODE -ne 0) {
+  Write-Host 'Installing Phoenix Vision dependencies automatically.'
+  & $Python -3 -m pip install --upgrade pip pyautogui pillow playwright
+}
+cmd.exe /c "`"$Python`" -3 -c ""import pyautogui, PIL, playwright; print('Dependencies ready')"""
+if ($LASTEXITCODE -ne 0) { throw 'Dependency installation did not complete.' }
+
+$TokenPath = Join-Path $Data 'token.txt'
+if (-not (Test-Path $TokenPath)) {
+  $Bytes = New-Object byte[] 32
+  $Rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $Rng.GetBytes($Bytes) } finally { $Rng.Dispose() }
+  [Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+','-').Replace('/','_') | Set-Content $TokenPath -Encoding ASCII
+}
+foreach ($Name in @('privacy.json','settings.json')) {
+  $Path = Join-Path $Data $Name
+  if (-not (Test-Path $Path)) {
+    if ($Name -eq 'privacy.json') { '{"zones":[],"blocked_window_terms":[]}' | Set-Content $Path -Encoding ASCII }
+    else { '{"action_speed":"fast","mouse_speed":1.4,"typing_speed":1.2,"voice_muted":false,"custom_instructions":"","frame_pump_fps":30,"stream_fps":30,"stream_width":1366,"stream_quality":78,"stream_delta":true,"voice_chunk_seconds":1.5,"full_takeover":false,"accuracy_mode":"maximum"}' | Set-Content $Path -Encoding ASCII }
   }
-} catch {}
-
-$StopPath = Join-Path $DataDir 'STOP'
-if (Test-Path $StopPath) { Remove-Item $StopPath -Force }
-
-$PythonCommand = $null
-$PythonArgs = @()
-$Py = Get-Command py -ErrorAction SilentlyContinue
-$Python = Get-Command python -ErrorAction SilentlyContinue
-if ($Py) {
-  $PythonCommand = $Py.Source
-  $PythonArgs = @('-3')
-} elseif ($Python) {
-  $PythonCommand = $Python.Source
-} else {
-  Write-Host 'Python 3.10 or later was not found on this PC.'
-  Read-Host 'Press Enter to close'
-  exit 2
 }
-
-$LogPath = Join-Path $DataDir 'phoenixvision.log'
-Write-Host 'Phoenix Vision is starting disarmed.'
-Write-Host 'Emergency stop keys are Ctrl plus Alt plus Shift plus Escape.'
-& $PythonCommand @PythonArgs (Join-Path $InstallDir 'phoenixvision.py') serve `
-  --backend windows `
-  --host 127.0.0.1 `
-  --port $Port `
-  --token-file (Join-Path $DataDir 'token.txt') `
-  --audit (Join-Path $DataDir 'audit.jsonl') `
-  --stop-file $StopPath `
-  --privacy-file (Join-Path $DataDir 'privacy.json') `
-  --settings-file (Join-Path $DataDir 'settings.json') `
-  --browser-profile (Join-Path $DataDir 'browser-profile') `
-  --pid-file (Join-Path $DataDir 'phoenixvision.pid') 2>&1 |
-  Tee-Object -FilePath $LogPath -Append
+$StopPath = Join-Path $Data 'STOP'
+if (Test-Path $StopPath) { Remove-Item $StopPath -Force }
+$Engine = Join-Path $Root 'engine\phoenixvision.py'
+$Console = Join-Path $Root 'phoenix_console.py'
+$EngineArgs = @('-3', $Engine, 'serve', '--backend', 'auto', '--host', '127.0.0.1', '--port', '8765', '--token-file', $TokenPath, '--audit', (Join-Path $Data 'audit.jsonl'), '--stop-file', $StopPath, '--privacy-file', (Join-Path $Data 'privacy.json'), '--settings-file', (Join-Path $Data 'settings.json'), '--browser-profile', (Join-Path $Data 'browser-profile'), '--pid-file', (Join-Path $Data 'phoenixvision.pid'))
+Start-Process $Python -WindowStyle Hidden -ArgumentList $EngineArgs
+Start-Sleep -Seconds 3
+$ConsoleArgs = @('-3', $Console, '--host', '127.0.0.1', '--port', '8766', '--bridge', 'http://127.0.0.1:8765', '--token-file', $TokenPath)
+Start-Process $Python -WindowStyle Hidden -ArgumentList $ConsoleArgs
+Start-Sleep -Seconds 2
+Start-Process 'http://127.0.0.1:8766'
+Write-Host 'Phoenix Vision is running.'
+Write-Host 'Console: http://127.0.0.1:8766'
