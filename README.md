@@ -20,9 +20,9 @@ This is not a copy of Skydive code and it does not call the OpenAI API. The publ
 
 ## How Phoenix connects
 
-The bridge listens only on the PC itself. Phoenix reaches it through the private SSH route that already connects to the PC, using a local tunnel to the bridge port. The bridge also needs a private token stored on the PC. The token is not placed in chat and is not placed in the package.
+The bridge listens only on the PC itself by default. Phoenix Vision is deployed from GitHub, and the PC runs the bridge locally. The bridge needs a private token stored on the PC. The token is not placed in chat, is not placed in the package, and is not placed in GitHub.
 
-SSH alone gives Phoenix terminal access. Phoenix Vision adds the visual layer. Phoenix can see the desktop, understand where controls are, use the mouse and keyboard, hear a short spoken instruction, speak back, and check the screen after acting.
+Terminal access alone cannot operate graphical apps. Phoenix Vision adds the visual layer. Phoenix can see the desktop, understand where controls are, use the mouse and keyboard, hear a short spoken instruction, speak back, and check the screen after acting.
 
 ## What is proven here
 
@@ -40,7 +40,7 @@ Python 3.10 or later is required on the PC. Playwright is required for browser c
 
 Phoenix now receives a continuous screen frame stream and continuous voice transcript events from the bridge. The stream sends changed JPEG frames back to back, keeps a heartbeat frame when the screen is quiet, reports frame age, capture time, encode time, bytes, and frames per second, and can send delta crops for changed regions. The remaining limit is model side video token streaming inside Phoenix itself, so live PC measurement must prove the final speed.
 
-The bridge must run inside the signed in desktop session. A locked screen, a sleeping PC, or a signed out user can block sight and control. The PC must be awake, signed in, and connected through Tailscale for Phoenix to reach it.
+The bridge must run inside the signed in desktop session. A locked screen, a sleeping PC, or a signed out user can block sight and control. The PC must be awake and signed in for local sight and control.
 
 Exact transport and runtime. Screen video uses continuous multipart JPEG frames plus tile delta frames with sequence, frame age, capture time, encode time, changed regions, and heartbeat frames. Voice uses continuous NDJSON transcript events plus streaming audio tokens with sequence, time, energy, peak, zero crossings, frequency bands, dominant frequency, voice activity, and token identity. Control uses authenticated JSON actions with elapsed time, scopes, audit, takeover protection, and emergency stop. Browser control uses Playwright through Edge or Chrome. Desktop control uses PyAutoGUI when available, with native Windows control as fallback, Windows interface elements for targeting, and Windows speech for voice.
 
