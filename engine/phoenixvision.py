@@ -196,14 +196,14 @@ class Backend:
 
     def configure(self, settings: Dict[str, Any]) -> Dict[str, Any]:
         speed = str(settings.get("action_speed", self.action_speed)).lower()
-        if speed not in ("deliberate", "balanced", "fast"):
-            raise ValueError("action speed must be deliberate, balanced, or fast")
+        if speed not in ("deliberate", "balanced", "fast", "fastest"):
+            raise ValueError("action speed must be deliberate, balanced, fast, or fastest")
         mouse_speed = float(settings.get("mouse_speed", self.mouse_speed))
         typing_speed = float(settings.get("typing_speed", self.typing_speed))
-        if not 0.2 <= mouse_speed <= 4:
-            raise ValueError("mouse speed must be from 0.2 to 4")
-        if not 0.2 <= typing_speed <= 4:
-            raise ValueError("typing speed must be from 0.2 to 4")
+        if not 0.2 <= mouse_speed <= 10:
+            raise ValueError("mouse speed must be from 0.2 to 10")
+        if not 0.2 <= typing_speed <= 10:
+            raise ValueError("typing speed must be from 0.2 to 10")
         self.action_speed = speed
         self.mouse_speed = mouse_speed
         self.typing_speed = typing_speed
@@ -217,7 +217,7 @@ class Backend:
         }
 
     def speed_factor(self) -> float:
-        return {"deliberate": 0.55, "balanced": 1.0, "fast": 1.8}[self.action_speed]
+        return {"deliberate": 0.55, "balanced": 1.0, "fast": 1.8, "fastest": 3.0}[self.action_speed]
 
     def screen_info(self) -> ScreenInfo:
         raise NotImplementedError
@@ -2068,12 +2068,12 @@ class BridgeState:
                 merged.get("custom_instructions", "")
             )[:4000]
             fps = float(merged.get("frame_pump_fps", 12))
-            if fps < 0.5 or fps > 30:
-                raise ValueError("frame pump fps must be from 0.5 to 30")
+            if fps < 0.5 or fps > 60:
+                raise ValueError("frame pump fps must be from 0.5 to 60")
             merged["frame_pump_fps"] = fps
             stream_fps = float(merged.get("stream_fps", 15))
-            if stream_fps < 1 or stream_fps > 30:
-                raise ValueError("stream fps must be from 1 to 30")
+            if stream_fps < 1 or stream_fps > 60:
+                raise ValueError("stream fps must be from 1 to 60")
             merged["stream_fps"] = stream_fps
             stream_width = int(merged.get("stream_width", 1280))
             if stream_width < 480 or stream_width > 2560:
@@ -3435,8 +3435,8 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                         )[0]
                     )
                     seconds = float(query.get("seconds", ["0"])[0])
-                    if fps < 1 or fps > 30:
-                        raise ValueError("stream fps must be from 1 to 30")
+                    if fps < 1 or fps > 60:
+                        raise ValueError("stream fps must be from 1 to 60")
                     if width < 480 or width > 2560:
                         raise ValueError("stream width must be from 480 to 2560")
                     if seconds < 0 or seconds > 3600:

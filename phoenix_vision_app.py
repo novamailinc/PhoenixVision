@@ -63,7 +63,7 @@ def run_agent():
         try:
             log('Connecting gated relay agent')
             sys.argv = [sys.argv[0],'--relay','wss://cursor.kilomene1960.workers.dev','--token-file',str(DATA/'cloudflare_gate.txt'),'--engine-token-file',str(DATA/'token.txt')]
-            relay_agent.main()
+            asyncio.run(relay_agent.main())
         except Exception:
             log('Relay agent crashed. Reconnecting.\n' + traceback.format_exc())
         time.sleep(3)
