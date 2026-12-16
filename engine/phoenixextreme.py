@@ -215,3 +215,89 @@ class ExtremePhoenix:
     def ghost_preview(self, target: Dict[str, Any]) -> Dict[str, Any]:
         route = self.router.choose(target)
         return {"target": target.get("name"), "route": route, "ghost_cursor": True, "confidence_heatmap": True, "click_after_preview_ms": 0}
+
+
+class CompanionCursor:
+    """Black and white Phoenix companion with visible state and flight trail."""
+
+    STATES = {
+        "idle": {"label": "Idle", "motion": "follow_user_cursor", "ring": "thin", "trail": False},
+        "listening": {"label": "Listening", "motion": "voice_rings", "ring": "pulsing", "trail": False},
+        "thinking": {"label": "Thinking", "motion": "shimmer", "ring": "rotating", "trail": False},
+        "working": {"label": "Working", "motion": "fly_to_target", "ring": "locked", "trail": True},
+        "paused": {"label": "Paused", "motion": "hold_position", "ring": "double", "trail": False},
+        "error": {"label": "Error", "motion": "shake_once", "ring": "broken", "trail": False},
+        "done": {"label": "Done", "motion": "land_and_verify", "ring": "solid", "trail": False},
+    }
+    MODES = {
+        "dry_run": {"acts": False, "pointer_moves": False, "companion": True},
+        "background": {"acts": True, "pointer_moves": False, "companion": True},
+        "drive": {"acts": True, "pointer_moves": True, "companion": True},
+        "guide": {"acts": False, "pointer_moves": False, "companion": True, "draw": True},
+        "full_takeover": {"acts": True, "pointer_moves": True, "companion": True, "voice_direct": True},
+    }
+
+    def __init__(self) -> None:
+        self.state = "idle"
+        self.mode = "full_takeover"
+        self.position = {"x": 0, "y": 0}
+        self.target = None
+        self.trail: List[Dict[str, Any]] = []
+
+    def set_state(self, state: str, target: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if state not in self.STATES:
+            raise ValueError(state)
+        self.state = state
+        if target:
+            self.target = target
+            self.trail.append({"from": dict(self.position), "to": target, "state": state, "time": time.time()})
+            self.position = {"x": target.get("x", self.position["x"]), "y": target.get("y", self.position["y"])}
+        return {"state": state, "design": self.STATES[state], "mode": self.mode, "position": self.position, "target": self.target, "trail_points": len(self.trail), "black_and_white": True}
+
+    def set_mode(self, mode: str) -> Dict[str, Any]:
+        if mode not in self.MODES:
+            raise ValueError(mode)
+        self.mode = mode
+        return {"mode": mode, "rules": self.MODES[mode]}
+
+
+class InstantCommands:
+    """Millisecond local commands with no model call."""
+
+    def parse(self, text: str) -> Optional[Dict[str, Any]]:
+        value = text.strip().lower()
+        mapping = {
+            "scroll down": {"action": "scroll", "amount": -600},
+            "scroll up": {"action": "scroll", "amount": 600},
+            "next tab": {"action": "key", "keys": ["ctrl", "tab"]},
+            "previous tab": {"action": "key", "keys": ["ctrl", "shift", "tab"]},
+            "zoom in": {"action": "key", "keys": ["ctrl", "+"]},
+            "zoom out": {"action": "key", "keys": ["ctrl", "-"]},
+            "click": {"action": "click"},
+            "again": {"action": "repeat_last"},
+            "a little more": {"action": "repeat_last_smaller"},
+        }
+        if value in mapping:
+            return {"command": mapping[value], "model_call": False, "expected_ms": 1}
+        if value.startswith("type "):
+            return {"command": {"action": "type", "text": text[5:]}, "model_call": False, "expected_ms": 1}
+        if value.startswith("open "):
+            return {"command": {"action": "launch", "app": text[5:]}, "model_call": False, "expected_ms": 1}
+        if value.startswith("press "):
+            return {"command": {"action": "key", "keys": value[6:].split("+")}, "model_call": False, "expected_ms": 1}
+        return None
+
+
+class SixClocks:
+    def record(self, observation_ms: float, transport_ms: float, inference_ms: float, dispatch_ms: float, app_response_ms: float, feedback_ms: float) -> Dict[str, Any]:
+        values = {
+            "observation_ms": observation_ms,
+            "transport_ms": transport_ms,
+            "inference_ms": inference_ms,
+            "dispatch_ms": dispatch_ms,
+            "app_response_ms": app_response_ms,
+            "feedback_ms": feedback_ms,
+        }
+        values["total_ms"] = round(sum(values.values()), 3)
+        values["slowest"] = max(values, key=lambda key: values[key] if key != "total_ms" else -1)
+        return values

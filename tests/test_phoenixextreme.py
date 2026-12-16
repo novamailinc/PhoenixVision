@@ -44,3 +44,25 @@ class ExtremeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompanionTests(unittest.TestCase):
+    def test_companion_states_and_modes(self):
+        from phoenixextreme import CompanionCursor
+        cursor = CompanionCursor()
+        self.assertEqual(cursor.set_mode("background")["rules"]["pointer_moves"], False)
+        result = cursor.set_state("working", {"x": 500, "y": 300, "name": "Continue"})
+        self.assertTrue(result["design"]["trail"])
+        self.assertTrue(result["black_and_white"])
+
+    def test_instant_commands_no_model(self):
+        from phoenixextreme import InstantCommands
+        result = InstantCommands().parse("scroll down")
+        self.assertFalse(result["model_call"])
+        self.assertEqual(result["expected_ms"], 1)
+
+    def test_six_clocks(self):
+        from phoenixextreme import SixClocks
+        result = SixClocks().record(10, 5, 40, 3, 20, 12)
+        self.assertEqual(result["total_ms"], 90)
+        self.assertEqual(result["slowest"], "inference_ms")
