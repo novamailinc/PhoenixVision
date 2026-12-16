@@ -8,7 +8,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-APP_DIR = Path(__file__).resolve().parents[1] / "app"
+APP_DIR = Path(__file__).resolve().parents[1] / "engine"
 sys.path.insert(0, str(APP_DIR))
 
 from phoenixruntime import (  # noqa: E402
