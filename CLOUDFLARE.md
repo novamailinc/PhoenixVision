@@ -1,0 +1,36 @@
+Phoenix Vision Cloudflare route
+
+Decision
+
+Use a gated Cloudflare subdomain with Cloudflare Tunnel. Do not use SSH for Phoenix Vision control. Do not use Tailscale for Phoenix Vision control.
+
+How it works
+
+Phoenix Vision engine stays on the Windows PC at 127.0.0.1 port 8765.
+Phoenix Vision black and white console stays on the Windows PC at 127.0.0.1 port 8766.
+cloudflared runs on the Windows PC and opens an outbound tunnel to Cloudflare.
+The gated subdomain points through Cloudflare Tunnel to the local console.
+Phoenix connects to the gated subdomain over HTTPS.
+Live desktop stream, voice events, mouse actions, keyboard actions, Playwright actions, full takeover, emergency stop, and proof all travel through that gated route.
+
+Gate rule
+
+Cloudflare Access gates the subdomain. Zenas sets the access rule. Phoenix uses a service token or approved access session through secure storage. No password is pasted in chat. No tunnel token is pasted in chat. No engine token leaves the PC except through the gated console proxy.
+
+Why this is better
+
+No open inbound port on the PC.
+No SSH session for control.
+No Tailscale route.
+Works from the internet.
+Subdomain can be revoked instantly.
+Access can be revoked instantly.
+Tunnel can be stopped instantly.
+Live stream stays back to back.
+Full control stays gated.
+
+Needed from Zenas
+
+The exact subdomain he wants.
+Cloudflare Access approval for that subdomain.
+Tunnel token through secure entry when the tunnel is created.
