@@ -1,5 +1,5 @@
 export class Relay {
-  constructor(state, env) { this.state = state; this.env = env; this.agent = null; this.pending = new Map(); this.latestFrame = null; }
+  constructor(state, env) { this.state = state; this.env = env; this.agent = null; this.pending = new Map(); this.latestFrame = null; this.latestAudio = null; this.frameCount = 0; this.audioCount = 0; }
   async fetch(request) { try { return await this.handle(request); } catch (e) { return Response.json({ok:false,error:String(e && e.stack || e)},{status:500}); } }
   async handle(request) {
     const url = new URL(request.url);
@@ -10,7 +10,8 @@ export class Relay {
       server.addEventListener('message', event => {
         try {
           const msg = JSON.parse(event.data);
-          if (msg.type === 'frame') { this.latestFrame = msg; return; }
+          if (msg.type === 'frame') { this.latestFrame = msg; this.frameCount++; return; }
+          if (msg.type === 'audio_tokens') { this.latestAudio = msg; this.audioCount++; return; }
           if (msg.id && this.pending.has(msg.id)) { this.pending.get(msg.id)(msg); this.pending.delete(msg.id); }
         } catch {}
       });
@@ -29,7 +30,9 @@ export class Relay {
       await this.state.storage.delete('pair:' + String(data.code));
       return Response.json({ok:true, gate:this.env.PHOENIX_GATE});
     }
-    if (url.pathname === '/health') return Response.json({ok: true, agent_connected: !!this.agent, latest_frame: !!this.latestFrame});
+    if (url.pathname === '/health') return Response.json({ok: true, agent_connected: !!this.agent, latest_frame: !!this.latestFrame, latest_audio: !!this.latestAudio, frame_count: this.frameCount, audio_count: this.audioCount, lanes: ['live_visual_stream','live_audio_stream','agent_perception_reasoning','computer_actions'], overlap: true});
+    if (url.pathname === '/latest-audio') { if (!this.latestAudio) return Response.json({ok:false,error:'no audio yet'},{status:404}); return Response.json(this.latestAudio); }
+    if (url.pathname === '/perception') return Response.json({ok:true,agent_connected:!!this.agent,frame:this.latestFrame,audio:this.latestAudio,frame_count:this.frameCount,audio_count:this.audioCount,overlap:true});
     if (url.pathname === '/latest-frame') {
       if (!this.latestFrame) return Response.json({ok:false,error:'no frame yet'},{status:404});
       return Response.json(this.latestFrame);
