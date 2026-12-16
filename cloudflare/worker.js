@@ -17,6 +17,18 @@ export class Relay {
       server.addEventListener('close', () => { if (this.agent === server) this.agent = null; });
       return new Response(null, {status: 101, webSocket: client});
     }
+    if (url.pathname === '/pair/create' && request.method === 'POST') {
+      const code = String(Math.floor(100000 + Math.random() * 900000));
+      await this.state.storage.put('pair:' + code, Date.now() + 600000);
+      return Response.json({ok:true, code, expires_minutes:10});
+    }
+    if (url.pathname === '/pair/redeem' && request.method === 'POST') {
+      const data = await request.json().catch(() => ({}));
+      const expiry = await this.state.storage.get('pair:' + String(data.code || ''));
+      if (!expiry || expiry < Date.now()) return Response.json({ok:false,error:'pairing code expired'},{status:401});
+      await this.state.storage.delete('pair:' + String(data.code));
+      return Response.json({ok:true, gate:this.env.PHOENIX_GATE});
+    }
     if (url.pathname === '/health') return Response.json({ok: true, agent_connected: !!this.agent, latest_frame: !!this.latestFrame});
     if (url.pathname === '/latest-frame') {
       if (!this.latestFrame) return Response.json({ok:false,error:'no frame yet'},{status:404});
@@ -39,6 +51,7 @@ export default {
     const url = new URL(request.url);
     const auth = request.headers.get('authorization') || '';
     const token = url.searchParams.get('token') || '';
+    if (url.pathname === '/pair/redeem') { const id = env.RELAY.idFromName('phoenix-vision'); return env.RELAY.get(id).fetch(request); }
     if (auth !== 'Bearer ' + env.PHOENIX_GATE && token !== env.PHOENIX_GATE) {
       return new Response('Phoenix Vision gated. Access denied.', {status: 401, headers: {'content-type':'text/plain'}});
     }
