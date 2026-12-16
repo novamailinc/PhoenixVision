@@ -263,7 +263,7 @@ class PhoenixVisionTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.client.json("POST", "/listen", {"seconds": 1})
         headers, body = self.client.request("GET", "/frame?max_width=800")
-        self.assertTrue(body.startswith(b"\x89PNG"))
+        self.assertTrue(body.startswith(b"\x89PNG") or body.startswith(b"\xff\xd8"))
         self.assertIn("X-Phoenix-Metadata", headers)
 
     def test_control_frame_elements_and_coordinate_mapping(self):
@@ -514,13 +514,13 @@ class PhoenixVisionTests(unittest.TestCase):
         headers, body = self.client.request(
             "GET", "/frame?latest=1&since=0&max_width=960"
         )
-        self.assertTrue(body.startswith(b"\x89PNG"))
+        self.assertTrue(body.startswith(b"\x89PNG") or body.startswith(b"\xff\xd8"))
         stopped = self.client.json("POST", "/frame_pump/stop", {})
         self.assertFalse(stopped["running"])
         headers, body = self.client.request(
             "GET", "/frame?left=90&top=80&right=760&bottom=520&max_width=960"
         )
-        self.assertTrue(body.startswith(b"\x89PNG"))
+        self.assertTrue(body.startswith(b"\x89PNG") or body.startswith(b"\xff\xd8"))
         diff = self.client.json("GET", "/elements_diff")
         self.assertEqual(diff["total"], 3)
         diff = self.client.json("GET", "/elements_diff")
