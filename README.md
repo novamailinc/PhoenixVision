@@ -49,3 +49,19 @@ Upstream sample code kept in this repository remains under its MIT license in LI
 Continuous architecture
 
 Phoenix Vision uses four overlapping lanes: live visual stream, live audio stream, agent perception and reasoning, and computer actions. Visual frames and audio tokens keep flowing while actions run. Perception consumes the latest visual and audio state without waiting for a complete screenshot action cycle. Actions execute from their own queue while streaming continues.
+
+Version 4.1.0 continuous sight and streamed voice
+
+Continuous visual streaming. The agent no longer requests a screenshot for every step. A low resolution context stream flows continuously with sequence numbers, capture timestamps, frame age, change regions and temporal phase. Unchanged frames are deduplicated. Width, frame rate and quality adapt from measured encode cost, frame age and consumer lag. A bounded buffer drops stale frames under backpressure instead of queueing old sight. Reconnect resumes from the last sequence and reports any gap. Privacy zones and blocked windows are painted out before encoding. Hardware encoding through ffmpeg is probed where available, with honest software fallback, and every packet names the encoder that actually produced it.
+
+High resolution crops on demand. General context stays small. When a small control needs precision, a full resolution crop is requested around the point of interest, and crop points map back to exact screen coordinates.
+
+Temporal understanding. Marking an action records the before frame. Changing frames after the mark are transition. The first settled frame is result. The runtime can tell a button before a click from the change the click caused and from the settled interface.
+
+Streamed audio. Microphone chunks become audio tokens with voice activity marks while speech is still arriving. Partial transcripts feed incremental intent extraction from the stable prefix. Early plans form before the sentence ends, so open my browser can be ready while go to GitHub find my repository is still being spoken. Barge in stops spoken output. A direction change cancels and supersedes the forming plan immediately. Wake phrases and mute are enforced in the audio engine.
+
+Safe gating by mode. Dry run and guide never execute. Background and drive execute reversible early steps only. Risky steps wait for final speech outside full takeover. Full takeover executes the voice command as given once Zenas arms it. Stop and cancel phrases always win.
+
+New endpoints. Visual state, visual stream, visual crop, temporal mark, audio stream, intent feed and plan cancel sit beside the existing stream, voice, frame, browser and action endpoints. Playwright, PyAutoGUI, visible mouse, real typing, companion cursor and relay integration remain in place.
+
+Proof. Run proof_stream_audio.py for rehearsal numbers covering frame counts, deduplication, bytes saved, frame age, temporal phases, crop, audio tokens, partial intent, early plans, cancellation and barge in. No PC install or PC test runs until Zenas gives the go.

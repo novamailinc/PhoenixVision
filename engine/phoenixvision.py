@@ -34,8 +34,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+try:
+    from phoenixstream import VisualStreamEngine, plan_crop, crop_point_to_screen
+    from phoenixaudio import StreamedAudioEngine
+except Exception:  # pragma: no cover
+    VisualStreamEngine = None  # type: ignore
+    StreamedAudioEngine = None  # type: ignore
+    plan_crop = None  # type: ignore
+    crop_point_to_screen = None  # type: ignore
 
-VERSION = "4.0.0"
+
+VERSION = "4.1.0"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -1840,6 +1849,10 @@ class BridgeState:
             "voice_chunk_seconds": 2.5,
             "full_takeover": False,
             "accuracy_mode": "maximum",
+            "context_width": 960,
+            "prefer_hardware_encoder": False,
+            "audio_mode": "guide",
+            "require_wake": False,
         }
     )
     latest_frame_png: bytes = b""
@@ -1859,6 +1872,8 @@ class BridgeState:
             "last_encode_ms": 0,
         }
     )
+    visual_engine: Any = field(default_factory=lambda: VisualStreamEngine() if VisualStreamEngine else None)
+    audio_engine: Any = field(default_factory=lambda: StreamedAudioEngine() if StreamedAudioEngine else None)
     browser_controller: Any = None
     browser_profile_dir: Optional[Path] = None
     lock: threading.RLock = field(default_factory=threading.RLock)
@@ -1946,7 +1961,13 @@ class BridgeState:
             self.require_scope(("voice", "full"))
             if self.settings.get("voice_muted"):
                 raise PermissionError("voice output is muted")
-            self.backend.speak(text)
+            if self.audio_engine is not None:
+                self.audio_engine.set_speaking_output(True)
+            try:
+                self.backend.speak(text)
+            finally:
+                if self.audio_engine is not None:
+                    self.audio_engine.set_speaking_output(False)
             self.audit("speak", {"chars": len(text)})
             return {"ok": True, "chars": len(text)}
 
@@ -2061,6 +2082,10 @@ class BridgeState:
                 "voice_chunk_seconds",
                 "full_takeover",
                 "accuracy_mode",
+                "context_width",
+                "prefer_hardware_encoder",
+                "audio_mode",
+                "require_wake",
             ):
                 if key in payload:
                     merged[key] = payload[key]
@@ -2093,6 +2118,20 @@ class BridgeState:
             if accuracy_mode not in ("fast", "balanced", "maximum"):
                 raise ValueError("accuracy mode must be fast, balanced, or maximum")
             merged["accuracy_mode"] = accuracy_mode
+            context_width = int(merged.get("context_width", 960))
+            if context_width < 320 or context_width > 1920:
+                raise ValueError("context width must be from 320 to 1920")
+            merged["context_width"] = context_width
+            merged["prefer_hardware_encoder"] = bool(merged.get("prefer_hardware_encoder", False))
+            audio_mode = str(merged.get("audio_mode", "guide")).lower()
+            if audio_mode not in ("dry_run", "guide", "background", "drive", "full_takeover"):
+                raise ValueError("audio mode is invalid")
+            merged["audio_mode"] = audio_mode
+            merged["require_wake"] = bool(merged.get("require_wake", False))
+            if self.audio_engine is not None:
+                self.audio_engine.planner.set_mode(audio_mode)
+                self.audio_engine.require_wake = merged["require_wake"]
+                self.audio_engine.set_muted(bool(merged.get("voice_muted", False)))
             backend_settings = self.backend.configure(merged)
             merged.update(backend_settings)
             self.settings = merged
@@ -2310,7 +2349,139 @@ class BridgeState:
                 "desktop": "PyAutoGUI when available, native Windows fallback",
             },
             "stream_stats": dict(self.stream_stats),
+            "visual_stream": self.visual_engine.state() if self.visual_engine else None,
+            "audio_stream": self.audio_engine.state() if self.audio_engine else None,
         }
+
+    def _privacy_rectangles(self, info: ScreenInfo) -> List[Dict[str, int]]:
+        rectangles = list(self.privacy_zones)
+        if self.blocked_window_terms:
+            for window in self.backend.windows():
+                title = str(window.get("title", "")).lower()
+                if any(term.lower() in title for term in self.blocked_window_terms):
+                    rectangles.append({
+                        "left": int(window.get("left", info.origin_x)),
+                        "top": int(window.get("top", info.origin_y)),
+                        "right": int(window.get("right", info.origin_x)),
+                        "bottom": int(window.get("bottom", info.origin_y)),
+                    })
+        return rectangles
+
+    def visual_state(self) -> Dict[str, Any]:
+        return {"ok": True, "visual_stream": self.visual_engine.state() if self.visual_engine else None,
+                "audio_stream": self.audio_engine.state() if self.audio_engine else None}
+
+    def visual_context_packet(self, force: bool = False):
+        if self.visual_engine is None:
+            raise RuntimeError("visual stream engine unavailable")
+        info, rgba = self.backend.screenshot_rgba()
+        return self.visual_engine.ingest(
+            info.origin_x, info.origin_y, info.width, info.height, rgba,
+            rectangles=self._privacy_rectangles(info),
+            context_width=int(self.settings.get("context_width", 960)),
+            quality=int(self.settings.get("stream_quality", 72)),
+            prefer_hardware=bool(self.settings.get("prefer_hardware_encoder", False)),
+            force=force,
+        )
+
+    def visual_crop(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("view", "control", "full"))
+        if self.visual_engine is None or plan_crop is None:
+            raise RuntimeError("visual stream engine unavailable")
+        info, rgba = self.backend.screenshot_rgba()
+        rect = payload.get("rect") if isinstance(payload.get("rect"), dict) else None
+        crop = plan_crop(
+            info.origin_x, info.origin_y, info.width, info.height,
+            center_x=payload.get("center_x"), center_y=payload.get("center_y"),
+            crop_width=int(payload.get("crop_width", 480)),
+            crop_height=int(payload.get("crop_height", 320)), rect=rect,
+        )
+        packet = self.visual_engine.crop_packet(
+            info.origin_x, info.origin_y, info.width, info.height, rgba, crop,
+            rectangles=self._privacy_rectangles(info),
+            quality=int(payload.get("quality", 88)),
+        )
+        result = {"ok": True, "metadata": packet.metadata(),
+                  "image_base64": base64.b64encode(packet.data).decode("ascii")}
+        if "point_x" in payload and "point_y" in payload and crop_point_to_screen:
+            result["screen_point"] = crop_point_to_screen(
+                crop, packet.width, packet.height,
+                float(payload["point_x"]), float(payload["point_y"]))
+        return result
+
+    def temporal_mark(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("view", "control", "full"))
+        action_id = str(payload.get("action_id", "")).strip()[:120] or "action"
+        if self.visual_engine is None:
+            raise RuntimeError("visual stream engine unavailable")
+        return {"ok": True, "mark": self.visual_engine.mark_action(action_id),
+                "temporal": self.visual_engine.temporal.state()}
+
+    def visual_stream_events(self, seconds: float = 10, fps: float = 15):
+        if seconds <= 0 or seconds > 3600:
+            raise ValueError("visual stream seconds must be from 1 to 3600")
+        if fps < 1 or fps > 60:
+            raise ValueError("visual stream fps must be from 1 to 60")
+        self.require_scope(("view", "control", "full"))
+        deadline = time.time() + seconds
+        first = True
+        while time.time() < deadline and self.refresh_armed():
+            started = time.time()
+            packet = self.visual_context_packet(force=first)
+            first = False
+            if packet is not None:
+                yield {"event": "frame", "metadata": packet.metadata(),
+                       "image_base64": base64.b64encode(packet.data).decode("ascii")}
+            else:
+                yield {"event": "deduplicated",
+                       "visual_stream": self.visual_engine.state()}
+            time.sleep(max(0.001, 1.0 / fps - (time.time() - started)))
+
+    def audio_feed(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("voice", "full"))
+        if self.audio_engine is None:
+            raise RuntimeError("audio stream engine unavailable")
+        if self.settings.get("voice_muted"):
+            self.audio_engine.set_muted(True)
+            return {"ok": True, "events": [{"event": "muted"}]}
+        events: List[Dict[str, Any]] = []
+        pcm = payload.get("pcm_base64")
+        if pcm:
+            raw = base64.b64decode(str(pcm), validate=True)
+            if len(raw) > 1024 * 1024:
+                raise ValueError("audio chunk is too large")
+            events.extend(self.audio_engine.feed_pcm(raw, int(payload.get("sample_rate", 16000))))
+        text = str(payload.get("text", "")).strip()
+        if text:
+            events.extend(self.audio_engine.feed_transcript(text, partial=bool(payload.get("partial", True))))
+        for event in events:
+            if event.get("event") == "barge_in":
+                self.backend.stop_speaking()
+            if event.get("event") == "stop":
+                self.disarm("voice stop phrase")
+        return {"ok": True, "events": events, "audio_stream": self.audio_engine.state()}
+
+    def audio_stream_events(self, seconds: float = 30, require_wake: bool = False):
+        if self.audio_engine is None:
+            raise RuntimeError("audio stream engine unavailable")
+        self.audio_engine.require_wake = require_wake
+        self.audio_engine.awake = not require_wake
+        for event in self.voice_events(seconds=seconds, require_wake=False):
+            text = str(event.get("text", "")).strip()
+            kind = str(event.get("event", ""))
+            if text and kind in ("partial", "final"):
+                for produced in self.audio_engine.feed_transcript(text, partial=kind == "partial"):
+                    yield produced
+                    if produced.get("event") == "barge_in":
+                        self.backend.stop_speaking()
+            else:
+                yield event
+
+    def plan_cancel(self, reason: str = "manual cancel") -> Dict[str, Any]:
+        self.require_scope(("voice", "control", "full"))
+        if self.audio_engine is None:
+            raise RuntimeError("audio stream engine unavailable")
+        return self.audio_engine.cancel(reason[:300])
 
     def _redact_frame(self, info: ScreenInfo, rgba: bytes) -> Tuple[bytes, int]:
         rectangles = list(self.privacy_zones)
@@ -2473,8 +2644,16 @@ class BridgeState:
             self.last_frame_hash = digest
             self.last_frame_signature = signature
             count = self.frame_count
+        phase, phase_action = ("live", "")
+        if self.visual_engine is not None:
+            phase, phase_action = self.visual_engine.temporal.classify(count, changed)
         metadata = {
             "frame": count,
+            "sequence": count,
+            "age_ms": round((time.time() - capture_started) * 1000, 2),
+            "phase": phase,
+            "action_id": phase_action,
+            "encoder": "software",
             "time": utc_now(),
             "changed": changed,
             "changed_regions": changed_regions,
@@ -2961,6 +3140,8 @@ class BridgeState:
             if not str(payload.get("reason", "")).strip():
                 raise ValueError("high risk action needs a reason")
         action_started = time.time()
+        if self.visual_engine is not None:
+            self.visual_engine.mark_action(action_type or "action")
         with self.lock:
             self._require_armed()
             now = time.time()
@@ -3551,6 +3732,29 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                             self.wfile.flush()
                         except (BrokenPipeError, ConnectionResetError):
                             break
+                elif parsed.path == "/visual_state":
+                    self._send_json(200, state.visual_state())
+                elif parsed.path == "/temporal":
+                    self._send_json(200, {"ok": True, "temporal": state.visual_engine.temporal.state() if state.visual_engine else None})
+                elif parsed.path in ("/visual_stream", "/audio_stream"):
+                    query = urllib.parse.parse_qs(parsed.query)
+                    seconds = float(query.get("seconds", ["10"])[0])
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-ndjson")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    if parsed.path == "/visual_stream":
+                        fps = float(query.get("fps", ["15"])[0])
+                        events = state.visual_stream_events(seconds=seconds, fps=fps)
+                    else:
+                        events = state.audio_stream_events(seconds=seconds, require_wake=query.get("require_wake", ["0"])[0] == "1")
+                    for event in events:
+                        try:
+                            self.wfile.write((json.dumps(event) + "\n").encode("utf-8"))
+                            self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError):
+                            break
                 elif parsed.path == "/frame":
                     query = urllib.parse.parse_qs(parsed.query)
                     max_width = int(query.get("max_width", ["1600"])[0])
@@ -3663,6 +3867,14 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                     )
                 elif parsed.path == "/point":
                     result = state.perform({"type": "point", **payload})
+                elif parsed.path == "/visual_crop":
+                    result = state.visual_crop(payload)
+                elif parsed.path == "/temporal_mark":
+                    result = state.temporal_mark(payload)
+                elif parsed.path == "/intent":
+                    result = state.audio_feed(payload)
+                elif parsed.path == "/plan_cancel":
+                    result = state.plan_cancel(str(payload.get("reason", "manual cancel")))
                 elif parsed.path == "/clear_overlay":
                     state.backend.clear_overlay()
                     result = {"ok": True, "cleared": True}
@@ -3881,6 +4093,33 @@ class Client:
                 line = line.strip()
                 if line:
                     yield json.loads(line.decode("utf-8"))
+
+
+    def ndjson_events(self, path: str, seconds: float = 10):
+        request = urllib.request.Request(
+            self.base_url + path,
+            headers={"Authorization": "Bearer " + self.token},
+            method="GET",
+        )
+        with urllib.request.urlopen(request, timeout=max(30, seconds + 10)) as response:
+            for line in response:
+                line = line.strip()
+                if line:
+                    yield json.loads(line.decode("utf-8"))
+
+    def visual_events(self, seconds: float = 10, fps: float = 15):
+        query = urllib.parse.urlencode({"seconds": seconds, "fps": fps})
+        yield from self.ndjson_events("/visual_stream?" + query, seconds)
+
+    def audio_stream_events(self, seconds: float = 30, require_wake: bool = False):
+        query = urllib.parse.urlencode({"seconds": seconds, "require_wake": 1 if require_wake else 0})
+        yield from self.ndjson_events("/audio_stream?" + query, seconds)
+
+    def feed_intent(self, text: str, partial: bool = True) -> Dict[str, Any]:
+        return self.json("POST", "/intent", {"text": text, "partial": partial})
+
+    def visual_crop(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self.json("POST", "/visual_crop", payload)
 
 
 def annotate_frame(path: Path, grid: int) -> None:

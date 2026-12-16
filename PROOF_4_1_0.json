@@ -1,0 +1,195 @@
+{
+  "ok": true,
+  "version": "4.1.0",
+  "rehearsal_only": true,
+  "pc_install_or_test": false,
+  "visual": {
+    "frames_offered": 60,
+    "frames_sent": 38,
+    "frames_deduplicated": 23,
+    "bytes_sent": 318000,
+    "bytes_saved": 33985400,
+    "full_frame_bytes": 34099200,
+    "average_frame_age_ms": 19.52,
+    "max_frame_age_ms": 90.41,
+    "phases": {
+      "live": 20,
+      "transition": 16,
+      "result": 1
+    },
+    "temporal_timeline": [
+      {
+        "action_id": "click subject",
+        "phase": "before",
+        "sequence": 20,
+        "at_epoch": 1797459857.246906
+      },
+      {
+        "action_id": "click subject",
+        "phase": "transition",
+        "sequence": 21,
+        "at_epoch": 1797459857.5350747
+      },
+      {
+        "action_id": "click subject",
+        "phase": "result",
+        "sequence": 37,
+        "at_epoch": 1797459866.6602497
+      }
+    ],
+    "context_profile": {
+      "width": 640,
+      "fps": 8.0,
+      "quality": 55
+    },
+    "encoder": {
+      "ffmpeg_present": true,
+      "hardware_available": [
+        "h264_nvenc",
+        "h264_qsv"
+      ],
+      "hardware_broken": [],
+      "last_encoder": "software",
+      "hardware_frames": 0,
+      "software_frames": 38,
+      "fallback": "software jpeg then png"
+    },
+    "buffer": {
+      "capacity": 4,
+      "buffered": 4,
+      "dropped_stale": 34,
+      "consumer_sequence": 0,
+      "latest_sequence": 38,
+      "lag": 38
+    },
+    "crop": {
+      "sequence": 38,
+      "captured_at_epoch": 1797459867.4599075,
+      "age_ms": 210.6,
+      "width": 480,
+      "height": 320,
+      "source_width": 640,
+      "source_height": 360,
+      "format": "jpeg",
+      "encoder": "software",
+      "bytes": 14795,
+      "sha256": "103b27423de61680281769e936ead2d802cd3ee79fe7087ddd2b6d241b1ab1d8",
+      "changed": true,
+      "changed_regions": [],
+      "phase": "crop",
+      "action_id": "",
+      "privacy_redactions": 0,
+      "encode_ms": 1.64,
+      "crop": {
+        "left": 80,
+        "top": 20,
+        "right": 560,
+        "bottom": 340,
+        "width": 480,
+        "height": 320
+      }
+    },
+    "elapsed_seconds": 14.92
+  },
+  "audio": {
+    "tokens": 30,
+    "voice_active_tokens": 30,
+    "partials": [
+      "open my browser",
+      "open my browser go to github",
+      "open my browser go to github find my agt repository and"
+    ],
+    "early_plans": 3,
+    "early_executable": 3,
+    "first_early_steps": [
+      {
+        "order": 1,
+        "action": "open",
+        "detail": "open my browser",
+        "reversible": true,
+        "state": "proposed"
+      }
+    ],
+    "cancellations": 1,
+    "barge_ins": 1,
+    "planner": {
+      "mode": "drive",
+      "current_plan": {
+        "plan_id": 4,
+        "source_text": "wait show me the image instead",
+        "steps": [
+          {
+            "order": 1,
+            "action": "show",
+            "detail": "wait show me the image instead",
+            "reversible": true,
+            "state": "proposed"
+          }
+        ],
+        "state": "ready",
+        "created_epoch": 1797459867.670483,
+        "cancel_reason": ""
+      },
+      "plans_formed": 4,
+      "cancellations": 1,
+      "early_ready_events": 3,
+      "history": [
+        {
+          "plan_id": 1,
+          "source_text": "open my browser",
+          "steps": [
+            {
+              "order": 1,
+              "action": "open",
+              "detail": "open my browser",
+              "reversible": true,
+              "state": "proposed"
+            }
+          ],
+          "state": "superseded",
+          "created_epoch": 1797459867.6702995,
+          "cancel_reason": ""
+        },
+        {
+          "plan_id": 2,
+          "source_text": "open my browser go to github",
+          "steps": [
+            {
+              "order": 1,
+              "action": "open",
+              "detail": "open my browser go to github",
+              "reversible": true,
+              "state": "proposed"
+            }
+          ],
+          "state": "superseded",
+          "created_epoch": 1797459867.6703749,
+          "cancel_reason": ""
+        },
+        {
+          "plan_id": 3,
+          "source_text": "open my browser",
+          "steps": [
+            {
+              "order": 1,
+              "action": "open",
+              "detail": "open my browser",
+              "reversible": true,
+              "state": "cancelled"
+            }
+          ],
+          "state": "cancelled",
+          "created_epoch": 1797459867.6704302,
+          "cancel_reason": "direction change"
+        }
+      ]
+    },
+    "vad": {
+      "speaking": true,
+      "speech_frames": 30,
+      "silence_frames": 0,
+      "utterances": 1,
+      "noise_floor": 0.004
+    }
+  }
+}

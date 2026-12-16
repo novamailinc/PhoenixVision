@@ -707,6 +707,64 @@ class PhoenixRuntime:
         )
         return result
 
+    def visual_stream(self, seconds: float = 5, fps: float = 15) -> Dict[str, Any]:
+        """Consume the continuous context stream with sequence and age."""
+        frames = 0
+        deduplicated = 0
+        ages: List[float] = []
+        sequences: List[int] = []
+        phases: Dict[str, int] = {}
+        total_bytes = 0
+        latest: Dict[str, Any] = {}
+        started = time.time()
+        for event in self.client.visual_events(seconds=seconds, fps=fps):
+            if event.get("event") == "deduplicated":
+                deduplicated += 1
+                continue
+            metadata = event.get("metadata", {})
+            frames += 1
+            ages.append(float(metadata.get("age_ms", 0)))
+            sequences.append(int(metadata.get("sequence", 0)))
+            phase = str(metadata.get("phase", "live"))
+            phases[phase] = phases.get(phase, 0) + 1
+            total_bytes += int(metadata.get("bytes", 0))
+            latest = metadata
+        elapsed = max(0.001, time.time() - started)
+        result = {
+            "ok": frames > 0,
+            "frames": frames,
+            "deduplicated": deduplicated,
+            "fps": round(frames / elapsed, 2),
+            "average_frame_age_ms": round(sum(ages) / len(ages), 2) if ages else 0,
+            "max_frame_age_ms": max(ages) if ages else 0,
+            "first_sequence": sequences[0] if sequences else 0,
+            "last_sequence": sequences[-1] if sequences else 0,
+            "phases": phases,
+            "bytes": total_bytes,
+            "latest": latest,
+        }
+        self.record("visual_stream", {k: v for k, v in result.items() if k != "latest"})
+        return result
+
+    def audio_stream(self, seconds: float = 30, require_wake: bool = False) -> Dict[str, Any]:
+        """Partial intent and early plans while speech is still arriving."""
+        events = list(self.client.audio_stream_events(seconds=seconds, require_wake=require_wake))
+        result = {
+            "ok": True,
+            "events": events,
+            "partials": sum(1 for e in events if e.get("event") == "partial"),
+            "early_plans": sum(1 for e in events if e.get("event") == "early_plan"),
+            "cancellations": sum(1 for e in events if e.get("event") in ("plan_cancelled", "plan_superseded")),
+            "barge_ins": sum(1 for e in events if e.get("event") == "barge_in"),
+        }
+        self.record("audio_stream", {k: v for k, v in result.items() if k != "events"})
+        return result
+
+    def feed_partial_intent(self, text: str, partial: bool = True) -> Dict[str, Any]:
+        result = self.client.feed_intent(text, partial=partial)
+        self.record("partial_intent", {"partial": partial, "chars": len(text)})
+        return result
+
     def browser(self, action: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         result = self.client.json(
             "POST", "/browser", {"action": action, "payload": payload or {}}
