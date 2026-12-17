@@ -67,6 +67,49 @@ KEYSYMS = {
 for _i in range(1, 13):
     KEYSYMS["f%d" % _i] = 0xFFBD + _i
 
+# Emergency stop is Ctrl plus Alt plus Shift plus Escape, either side
+# modifier counts, matching the Windows chord exactly.
+EMERGENCY_STOP_KEYSYMS = (
+    (0xFFE3, 0xFFE4),   # Control left, Control right
+    (0xFFE9, 0xFFEA),   # Alt left, Alt right
+    (0xFFE1, 0xFFE2),   # Shift left, Shift right
+    (0xFF1B,),          # Escape
+)
+
+
+def emergency_chord_pressed(conn) -> bool:
+    """True only while every emergency stop key is physically down.
+
+    Reads the X server keymap, so a chord held by the user is seen
+    even when another window owns input focus. Any X error reports
+    not pressed instead of guessing, and the caller keeps polling.
+    """
+    try:
+        keymap = conn.query_keymap()
+    except Exception:
+        return False
+    if not keymap or len(keymap) < 32:
+        return False
+    for alternatives in EMERGENCY_STOP_KEYSYMS:
+        down = False
+        for keysym in alternatives:
+            try:
+                pairs = conn.keysym_to_keycodes(keysym)
+            except Exception:
+                pairs = []
+            for pair in pairs or []:
+                code = int(pair[0]) if isinstance(pair, (tuple, list)) \
+                    else int(pair)
+                if 0 <= code < 256 and \
+                        (int(keymap[code // 8]) >> (code % 8)) & 1:
+                    down = True
+                    break
+            if down:
+                break
+        if not down:
+            return False
+    return True
+
 
 def damage_tiles(rects: Sequence[Dict[str, int]], width: int, height: int,
                  tile: int = 160) -> List[Dict[str, int]]:
@@ -1078,7 +1121,11 @@ class X11Backend:
                 pass
 
     def emergency_stop_pressed(self) -> bool:
-        return False
+        # Serialise on the connection lock like every other X call.
+        # The monitor loop polls this while armed and disarms on the
+        # chord, so Linux gets the same safety stop as Windows.
+        with self.lock:
+            return emergency_chord_pressed(self.conn)
 
     def close(self) -> None:
         if self._native is not None:

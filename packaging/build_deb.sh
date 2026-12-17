@@ -7,6 +7,31 @@ if [ "$VERSION" != "$ENGINE_VERSION" ]; then
   echo "Version mismatch: version.json is $VERSION but engine VERSION is $ENGINE_VERSION" >&2
   exit 1
 fi
+python3 - "$ROOT" "$VERSION" <<'PYEOF'
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(sys.argv[1])
+expected = sys.argv[2]
+controller = re.search(
+    r'^VERSION = "([^"]+)"',
+    (root / "engine/phoenixcontroller.py").read_text(), re.M).group(1)
+concurrent = re.findall(
+    r'"version": "([0-9]+\.[0-9]+\.[0-9]+)"',
+    (root / "engine/phoenixconcurrent.py").read_text())
+smoke = re.search(
+    r'--expected-version", default="([^"]+)"',
+    (root / "packaging/smoke_installed.py").read_text())
+smoke_version = smoke.group(1) if smoke else None
+if controller != expected or not concurrent or any(
+        value != expected for value in concurrent) \
+        or smoke_version != expected:
+    raise SystemExit(
+        "Version mismatch: version.json is %s, controller is %s, "
+        "concurrent is %r, smoke is %s"
+        % (expected, controller, concurrent, smoke_version))
+PYEOF
 if [ -n "${PHOENIX_EXPECTED_VERSION:-}" ] && [ "$VERSION" != "$PHOENIX_EXPECTED_VERSION" ]; then
   echo "Version mismatch: expected $PHOENIX_EXPECTED_VERSION but source is $VERSION" >&2
   exit 1

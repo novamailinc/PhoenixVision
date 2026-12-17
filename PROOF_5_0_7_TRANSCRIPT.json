@@ -1,0 +1,39 @@
+{
+  "automated_source": "automated test audio and recognition sources exist only in packaging smoke, are labelled in smoke output, and do not ship in the DEB product manifest",
+  "browser_path": "installed console in Chromium through getUserMedia PCM ingest, waveform, recognition result handler, transcript endpoint, queue rendering",
+  "deb": "dist/phoenix-vision_5.0.7_amd64.deb",
+  "deb_bytes": 317391946,
+  "deb_sha256": "b16775e48dd761abe8e825fbaa229e5cb12c67acc654884af8c3de288712f521",
+  "installed_in_vm": true,
+  "installed_smoke": "PASS installed smoke version 5.0.7",
+  "limits": "Physical PC microphone and recognition remain unproven until Zenas runs an approved build on his PC. The DEB hash in this file is the local VM proof build, not the Actions release asset.",
+  "queue_after_smoke": {
+    "final_text": "Phoenix open the browser please",
+    "handed_to_decision": 4,
+    "instruction_id": "transcript utterance 2",
+    "order": [
+      "partial",
+      "final",
+      "partial",
+      "final"
+    ],
+    "saved": 4,
+    "waiting_relay": 2
+  },
+  "restart_persistence": {
+    "armed": false,
+    "handed_to_decision": 4,
+    "saved": 4,
+    "version": "5.0.7",
+    "waiting_relay": 2
+  },
+  "scope": "persistent transcript queue, partial and final relay events, decision loop action handoff, console voice section",
+  "screenshot": "proof_transcript_5_0_7.png",
+  "screenshot_sha256": "31dc28e619a24d7548cf97e1ea9c01df69616225a5de8aebbc62d1a00d1d92db",
+  "tests": {
+    "full_python_suite_at_5_0_6_stage": "300 tests, 4 skipped, 1 timing failure in transport replacement test, same test passed alone on rerun",
+    "targeted_python": "19 tests OK",
+    "worker_node": "PASS worker transcript queue persistence dedupe ack events"
+  },
+  "version": "5.0.7"
+}

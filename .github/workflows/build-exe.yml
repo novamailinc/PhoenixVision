@@ -5,17 +5,18 @@ on:
     branches: [main]
 permissions:
   contents: write
-env:
-  PHOENIX_VERSION: '5.0.5'
 concurrency:
   group: phoenixvision-release
   cancel-in-progress: false
 jobs:
   preflight:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - name: Check release version sources
+        id: version
         run: |
           python3 - <<'PY'
           import json
@@ -23,17 +24,43 @@ jobs:
           import pathlib
           import re
 
-          expected = os.environ["PHOENIX_VERSION"]
+          # version.json is the single release version source.
+          # Every other source must match it, and every later job
+          # reads the version from this output. A hardcoded
+          # workflow version can never drift from the DEB again.
           manifest = json.loads(pathlib.Path("version.json").read_text())
-          engine = re.search(
-              r'^VERSION = "([^"]+)"',
-              pathlib.Path("engine/phoenixvision.py").read_text(),
-              re.M).group(1)
-          print("expected", expected)
-          print("version.json", manifest.get("version"))
-          print("engine VERSION", engine)
-          assert manifest.get("version") == expected, manifest
-          assert engine == expected, engine
+          expected = manifest.get("version")
+          assert isinstance(expected, str) and re.fullmatch(
+              r"[0-9]+\.[0-9]+\.[0-9]+", expected), manifest
+          sources = {
+              "engine": re.search(
+                  r'^VERSION = "([^"]+)"',
+                  pathlib.Path("engine/phoenixvision.py").read_text(),
+                  re.M).group(1),
+              "controller": re.search(
+                  r'^VERSION = "([^"]+)"',
+                  pathlib.Path(
+                      "engine/phoenixcontroller.py").read_text(),
+                  re.M).group(1),
+          }
+          concurrent = pathlib.Path(
+              "engine/phoenixconcurrent.py").read_text()
+          sources["concurrent"] = re.findall(
+              r'"version": "([0-9]+\.[0-9]+\.[0-9]+)"', concurrent)
+          smoke = re.search(
+              r'--expected-version", default="([^"]+)"',
+              pathlib.Path("packaging/smoke_installed.py").read_text())
+          sources["smoke"] = smoke.group(1) if smoke else None
+          print("version.json", expected)
+          print("sources", sources)
+          assert sources["engine"] == expected, sources
+          assert sources["controller"] == expected, sources
+          assert sources["concurrent"] and all(
+              value == expected for value in sources["concurrent"]
+          ), sources
+          assert sources["smoke"] == expected, sources
+          with open(os.environ["GITHUB_OUTPUT"], "a") as handle:
+              handle.write("version=" + expected + "\n")
           PY
           bash -n packaging/build_deb.sh
           for script in linux/*.sh; do bash -n "$script"; done
@@ -41,6 +68,8 @@ jobs:
   build-windows:
     needs: preflight
     runs-on: windows-latest
+    env:
+      PHOENIX_VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -74,12 +103,14 @@ jobs:
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
-          name: PhoenixVision-windows-5.0.5
+          name: PhoenixVision-windows-${{ needs.preflight.outputs.version }}
           path: dist/PhoenixVision.exe
           if-no-files-found: error
   build-linux:
     needs: preflight
     runs-on: ubuntu-latest
+    env:
+      PHOENIX_VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -94,7 +125,7 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1920x1080x24" python -m unittest discover -s tests
       - name: Build fresh DEB
         env:
-          PHOENIX_EXPECTED_VERSION: '5.0.5'
+          PHOENIX_EXPECTED_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           rm -rf dist
           bash packaging/build_deb.sh dist
@@ -128,42 +159,43 @@ jobs:
       - name: Upload waveform screenshot
         uses: actions/upload-artifact@v4
         with:
-          name: PhoenixVision-waveform-5.0.5
+          name: PhoenixVision-waveform-${{ needs.preflight.outputs.version }}
           path: /tmp/phoenix-waveform.png
           if-no-files-found: error
       - name: Upload DEB
         uses: actions/upload-artifact@v4
         with:
-          name: PhoenixVision-linux-5.0.5
-          path: dist/phoenix-vision_5.0.5_amd64.deb
+          name: PhoenixVision-linux-${{ needs.preflight.outputs.version }}
+          path: dist/phoenix-vision_${{ needs.preflight.outputs.version }}_amd64.deb
           if-no-files-found: error
   release:
-    needs: [build-windows, build-linux]
+    needs: [preflight, build-windows, build-linux]
     runs-on: ubuntu-latest
+    env:
+      PHOENIX_VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
       - name: Verify release assets
         run: |
-          test -f artifacts/PhoenixVision-windows-5.0.5/PhoenixVision.exe
-          test -f "artifacts/PhoenixVision-linux-5.0.5/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
+          test -f "artifacts/PhoenixVision-windows-${PHOENIX_VERSION}/PhoenixVision.exe"
+          test -f "artifacts/PhoenixVision-linux-${PHOENIX_VERSION}/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
           test "$(find artifacts -name 'phoenix-vision_*_amd64.deb' | wc -l)" -eq 1
-          ls -lh artifacts/PhoenixVision-windows-5.0.5/PhoenixVision.exe \
-            "artifacts/PhoenixVision-linux-5.0.5/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
-          sha256sum artifacts/PhoenixVision-windows-5.0.5/PhoenixVision.exe \
-            "artifacts/PhoenixVision-linux-5.0.5/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
+          ls -lh "artifacts/PhoenixVision-windows-${PHOENIX_VERSION}/PhoenixVision.exe" \
+            "artifacts/PhoenixVision-linux-${PHOENIX_VERSION}/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
+          sha256sum "artifacts/PhoenixVision-windows-${PHOENIX_VERSION}/PhoenixVision.exe" \
+            "artifacts/PhoenixVision-linux-${PHOENIX_VERSION}/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.0.5
-          name: Phoenix Vision 5.0.5
+          tag_name: v${{ needs.preflight.outputs.version }}
+          name: Phoenix Vision ${{ needs.preflight.outputs.version }}
           body: |
-            Phoenix Vision 5.0.5 fixes relay control CSRF so arm and mouse actions execute.
-            Relay frames are stamped when capture completes, local requests and websocket sends are bounded, obsolete frames are dropped latest only, control and audio have priority, stalled sends reconnect, and exact counters are exposed.
-            PC browser speech recognition sends partial and final transcripts beside real PCM, with exact unavailable state when the browser does not support recognition.
+            Phoenix Vision ${{ needs.preflight.outputs.version }} fixes the safety blockers.
+            Arm and mode authority stay local, guide and dry run hold every mutating path, precise actions need measured fresh sight, duplicate commands return their executed record, and transcript acknowledgement advances only in event order.
             Windows PhoenixVision.exe and Linux phoenix-vision DEB both built fresh and smoke tested in Actions.
             Download only the file for your computer. It starts disarmed.
           files: |
-            artifacts/PhoenixVision-windows-5.0.5/PhoenixVision.exe
-            artifacts/PhoenixVision-linux-5.0.5/phoenix-vision_5.0.5_amd64.deb
+            artifacts/PhoenixVision-windows-${{ needs.preflight.outputs.version }}/PhoenixVision.exe
+            artifacts/PhoenixVision-linux-${{ needs.preflight.outputs.version }}/phoenix-vision_${{ needs.preflight.outputs.version }}_amd64.deb

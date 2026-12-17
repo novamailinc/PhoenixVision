@@ -53,6 +53,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_verification_and_correction(self):
         self.controller.arm(mode="drive")
+        self.controller.note_frame()
         self.controller.schedule("Remove background", "click", payload={"label": "Transparent Layer"}, expect="Transparent Layer")
         result = self.controller.run_next(frame_age_ms=40)
         self.assertTrue(result["verified"])
@@ -94,6 +95,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_cursor_tray_metrics(self):
         self.controller.arm(mode="drive")
+        self.controller.note_frame()
         self.controller.schedule("Move and click", "click", payload={"x": 44, "y": 55})
         self.controller.run_next(frame_age_ms=25)
         tray = self.controller.tray_payload()
@@ -120,7 +122,7 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(failed["ok"])
 
     def test_version(self):
-        self.assertEqual(pc.VERSION, "5.0.5")
+        self.assertEqual(pc.VERSION, "5.0.7")
 
     def test_bounded_queue_and_idempotent_schedule(self):
         controller = pc.PersistentController(
@@ -190,6 +192,39 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.drain(), [])
         self.assertEqual(self.executed, ["Wrong tool", "Wrong tool"])
 
+    def test_supplied_frame_age_cannot_create_sight(self):
+        self.controller.arm(mode="drive")
+        self.controller.schedule("Claimed fresh click", "click")
+        result = self.controller.run_next(frame_age_ms=1)
+        self.assertEqual(result["refused"], "stale_frame")
+        self.assertEqual(self.executed, [])
+
+    def test_executed_idempotency_record_survives_restart(self):
+        self.controller.arm(mode="drive")
+        self.controller.note_frame()
+        self.controller.schedule(
+            "Pay once", "click",
+            payload={"x": 1, "y": 1, "idempotency_key": "command one"})
+        first = self.controller.run_next()
+        self.assertTrue(first["ok"])
+        duplicate = self.controller.schedule(
+            "Pay once again", "click",
+            payload={"x": 1, "y": 1, "idempotency_key": "command one"})
+        self.assertTrue(duplicate.duplicate)
+        self.assertEqual(
+            duplicate.duplicate_record["status"], "executed")
+        restored = pc.PersistentController(
+            self.state,
+            executor=lambda action: self.executed.append("again"))
+        restored.arm(mode="drive")
+        restored.note_frame()
+        replay = restored.schedule(
+            "Pay once after restart", "click",
+            payload={"x": 1, "y": 1, "idempotency_key": "command one"})
+        self.assertTrue(replay.duplicate)
+        self.assertEqual(restored.drain(), [])
+        self.assertEqual(self.executed, ["Pay once"])
+
     def test_arm_scope_cannot_bypass_guide(self):
         health = self.controller.arm(scope="view", mode="drive")
         self.assertEqual(health["mode"], "guide")
@@ -216,6 +251,7 @@ class BridgeControllerIntegrationTests(unittest.TestCase):
         audit = Path(self.tmp.name) / "audit.jsonl"
         from mock_backend import MockBackend
         self.state = phoenixvision.BridgeState(backend=MockBackend(), token="testtoken", audit_path=audit)
+        self.state.settings["max_frame_age_ms"] = 5000
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), phoenixvision.make_handler(self.state))
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -243,16 +279,17 @@ class BridgeControllerIntegrationTests(unittest.TestCase):
     def test_controller_http_flow_and_tray(self):
         status, health = self.call("GET", "/health")
         self.assertEqual(status, 200)
-        self.assertEqual(health["version"], "5.0.5")
+        self.assertEqual(health["version"], "5.0.7")
         status, refused = self.call("POST", "/controller/action", {"name": "Click", "kind": "click", "payload": {"x": 10, "y": 10}})
         self.assertEqual(status, 403)
         status, armed = self.call("POST", "/arm", {"minutes": 5, "reason": "test", "scope": "full", "full_takeover": True})
         self.assertEqual(status, 200)
         self.assertTrue(armed["published_controller"]["health"]["armed"])
-        self.assertEqual(armed["version"], "5.0.5")
+        self.assertEqual(armed["version"], "5.0.7")
         status, heard = self.call("POST", "/controller/instruction", {"text": "Move to Continue and click it"})
         self.assertEqual(status, 200)
         self.assertTrue(heard["ok"])
+        self.state.frame(max_width=640)
         status, acted = self.call(
             "POST",
             "/controller/action",
@@ -261,6 +298,7 @@ class BridgeControllerIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(acted["ok"], acted)
         self.assertTrue(acted["results"][0]["verified"])
+        self.state.frame(max_width=640)
         status, typed = self.call(
             "POST",
             "/controller/action",
@@ -268,10 +306,14 @@ class BridgeControllerIntegrationTests(unittest.TestCase):
         )
         self.assertTrue(typed["ok"], typed)
         self.assertEqual(self.state.backend.typed, "hello")
+        import time as _time
+        old_stamp = _time.monotonic() * 1000.0 - 5000
+        self.state.latest_frame_captured_monotonic_ms = old_stamp
+        self.state.published_controller.latest_frame_captured_monotonic_ms = old_stamp
         status, stale = self.call(
             "POST",
             "/controller/action",
-            {"name": "Stale click", "kind": "click", "payload": {"x": 220, "y": 288}, "frame_age_ms": 5000},
+            {"name": "Stale click", "kind": "click", "payload": {"x": 220, "y": 288}, "frame_age_ms": 1},
         )
         self.assertEqual(status, 200)
         self.assertFalse(stale["ok"])
@@ -295,6 +337,53 @@ class BridgeControllerIntegrationTests(unittest.TestCase):
         status, current = self.call("GET", "/controller_state")
         self.assertFalse(current["published_controller"]["health"]["armed"])
         self.assertTrue((Path(self.tmp.name) / "controller_state.json").exists())
+
+    def test_direct_action_stale_guide_and_duplicate_gates(self):
+        # Guide is the default local mode. Arming control alone
+        # must not turn guide into drive on any path.
+        status, armed = self.call(
+            "POST", "/arm",
+            {"minutes": 5, "reason": "test", "scope": "control"})
+        self.assertEqual(status, 200)
+        self.assertEqual(armed["effective_mode"], "guide")
+        self.state.frame(max_width=640)
+        status, held = self.call(
+            "POST", "/action",
+            {"type": "click", "x": 10, "y": 10, "frame_age_ms": 1})
+        self.assertEqual(status, 403)
+        self.assertIn("guide mode never executes", held["error"])
+        # Local mode change to drive, then stale measured sight
+        # refuses even when the caller claims a fresh frame.
+        self.state.update_settings({"audio_mode": "drive"})
+        import time as _time
+        self.state.latest_frame_captured_monotonic_ms = (
+            _time.monotonic() * 1000.0 - 5000)
+        status, stale = self.call(
+            "POST", "/action",
+            {"type": "click", "x": 10, "y": 10, "frame_age_ms": 1})
+        self.assertEqual(status, 403)
+        self.assertIn("stale frame refused", stale["error"])
+        # Fresh measured sight executes once. The same command id
+        # returns the executed record and never clicks twice.
+        self.state.frame(max_width=640)
+        command = {"type": "click", "x": 10, "y": 10,
+                   "command_id": "direct command one"}
+        status, first = self.call("POST", "/action", command)
+        self.assertEqual(status, 200, first)
+        self.assertFalse(first["duplicate"])
+        clicks = len([item for item in self.state.backend.actions if item.get("type") == "click"])
+        status, replay = self.call("POST", "/action", command)
+        self.assertEqual(status, 200, replay)
+        self.assertTrue(replay["duplicate"])
+        self.assertEqual(
+            replay["executed_record"]["status"], "executed")
+        self.assertEqual(len([item for item in self.state.backend.actions if item.get("type") == "click"]), clicks)
+        status, mismatch = self.call(
+            "POST", "/action",
+            {"type": "click", "x": 20, "y": 20,
+             "command_id": "direct command one"})
+        self.assertEqual(status, 400)
+        self.assertIn("different command", mismatch["error"])
 
     def test_voice_stop_disarms_bridge_and_controller(self):
         self.call("POST", "/arm", {"minutes": 5, "reason": "test", "scope": "full", "full_takeover": True})

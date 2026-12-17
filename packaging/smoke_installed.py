@@ -117,6 +117,10 @@ def check_console_markers(html):
         ("transcript endpoint", "/api/microphone/transcript" in html),
         ("recognition unavailable state",
          "Speech recognition unavailable" in html),
+        ("transcript queue section",
+         "transcriptQueue" in html and "renderTranscriptQueue" in html),
+        ("transcript queue wording",
+         "TRANSCRIPT QUEUE" in html and "decision loop has it" in html),
     ]
     for label, present in checks:
         require(present, "console is missing %s" % label)
@@ -248,6 +252,39 @@ def check_browser_ingest(console):
             "transcript counts did not rise: %r" % (transcript,))
     print("PASS transcript partial and final counts=%s/%s" % (
         transcript.get("partial_count"), transcript.get("final_count")))
+    queue = transcript.get("queue") or {}
+    require(queue.get("persistent") is True,
+            "transcript queue is not persistent: %r" % (queue,))
+    require(int(queue.get("depth") or 0) >= 2,
+            "transcript queue depth did not rise: %r" % (queue,))
+    require(int(queue.get("handed_to_decision") or 0) >= 2,
+            "transcript events were not handed to decision: %r" % (queue,))
+    instruction = ((final.get("concurrent_runtime") or {})
+                   .get("current_instruction") or {})
+    require(instruction.get("text") == "Phoenix can you hear me"
+            and instruction.get("partial") is False,
+            "decision loop did not receive final instruction: %r"
+            % (instruction,))
+    events_payload = console.json("/api/transcript_events?limit=50")
+    events = events_payload.get("events") or []
+    require([item.get("kind") for item in events[-2:]] ==
+            ["partial", "final"],
+            "transcript relay events out of order: %r" % (events,))
+    require(events[-2].get("utterance_id") ==
+            events[-1].get("utterance_id"),
+            "partial and final utterance ids differ: %r" % (events,))
+    require(events[-1].get("decision", {}).get("status") == "handed",
+            "final event decision handoff missing: %r" % (events[-1],))
+    acked = {}
+    for event in events:
+        acked = console.json("/api/transcript_ack", {
+            "sequence": event.get("sequence"),
+            "event_id": event.get("event_id")})
+    require(int((acked.get("queue") or {}).get("unacked") or 0) == 0,
+            "transcript ack did not drain unacked queue: %r" % (acked,))
+    print("PASS transcript queue persistent depth=%s handed=%s "
+          "ack drained" % (queue.get("depth"),
+                           queue.get("handed_to_decision")))
     unavailable = console.json("/api/microphone/transcript", {
         "available": False, "status": "unavailable",
         "error": "SpeechRecognition unavailable in this browser"})
@@ -336,6 +373,29 @@ def check_fake_microphone(console, mode, screenshot=""):
                 "() => Array.from(document.querySelectorAll("
                 "'#micDevice option')).map(o => o.textContent)")
             print("automated test audio source only, not shipped fake")
+            print("automated test recognition source only, "
+                  "not shipped fake")
+            page.evaluate(
+                "() => {"
+                " class AutomatedRecognition {"
+                "  start() {"
+                "   if (this.onstart) this.onstart();"
+                "   const emit = (text, isFinal) => {"
+                "    const result = [{transcript: text}];"
+                "    result.isFinal = isFinal;"
+                "    if (this.onresult) this.onresult("
+                "      {resultIndex: 0, results: [result]});"
+                "   };"
+                "   setTimeout(() => emit("
+                "     'Phoenix open the browser', false), 700);"
+                "   setTimeout(() => emit("
+                "     'Phoenix open the browser please', true), 1600);"
+                "  }"
+                "  stop() { if (this.onend) this.onend(); }"
+                " }"
+                " window.SpeechRecognition = AutomatedRecognition;"
+                " window.webkitSpeechRecognition = AutomatedRecognition;"
+                "}")
             page.click("#micButton")
             print("fake microphone hook startBrowserMic=%s "
                   "device options=%s" % (hook, options))
@@ -380,6 +440,31 @@ def check_fake_microphone(console, mode, screenshot=""):
                     "waveform has no speech variation: %r" % (heights,))
             print("PASS waveform bars=%s min=%s max=%s" % (
                 len(heights), min(heights), max(heights)))
+            page.wait_for_function(
+                "() => { const q = document.getElementById("
+                "'transcriptQueue'); const meta = document.getElementById("
+                "'transcriptQueueMeta'); return q && meta &&"
+                " q.textContent.includes('FINAL') &&"
+                " q.textContent.includes("
+                "'Phoenix open the browser please') &&"
+                " q.textContent.includes('decision loop has it') &&"
+                " meta.textContent.includes('WAITING RELAY'); }",
+                timeout=20000)
+            queue_text = page.evaluate(
+                "() => document.getElementById('transcriptQueueMeta')"
+                ".textContent + ' | ' + document.getElementById("
+                "'transcriptQueue').textContent")
+            print("PASS transcript queue voice section %s" % queue_text)
+            state = console.state()
+            instruction = ((state.get("concurrent_runtime") or {})
+                           .get("current_instruction") or {})
+            require(instruction.get("text") ==
+                    "Phoenix open the browser please"
+                    and instruction.get("partial") is False,
+                    "browser final did not reach decision loop: %r"
+                    % (instruction,))
+            print("PASS browser final handed to decision loop "
+                  "instruction=%s" % instruction.get("id"))
             if screenshot:
                 page.screenshot(path=screenshot, full_page=True)
                 print("PASS waveform screenshot %s" % screenshot)
@@ -399,7 +484,7 @@ def check_fake_microphone(console, mode, screenshot=""):
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", default="http://127.0.0.1:8766")
-    parser.add_argument("--expected-version", default="5.0.5")
+    parser.add_argument("--expected-version", default="5.0.7")
     parser.add_argument("--fake-mic", choices=("auto", "off", "require"),
                         default="auto")
     parser.add_argument("--require-overlay-running", action="store_true")

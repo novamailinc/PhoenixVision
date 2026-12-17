@@ -234,6 +234,13 @@ class PhoenixVisionTests(unittest.TestCase):
             audit_path=self.root / "audit.jsonl",
             stop_path=self.root / "STOP",
         )
+        # Tests that exercise control choose drive locally, the
+        # same local choice Zenas makes. Guide remains the
+        # product default and is proved separately.
+        self.state.settings["audio_mode"] = "drive"
+        self.state.settings["max_frame_age_ms"] = 5000
+        import time as _time
+        self.state._note_frame_capture(_time.monotonic() * 1000.0)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.state))
         self.server.daemon_threads = True
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -242,6 +249,8 @@ class PhoenixVisionTests(unittest.TestCase):
         self.client = Client(self.url, "test-token")
 
     def tearDown(self):
+        if self.state.concurrent_controller is not None:
+            self.state.concurrent_controller.stop()
         self.server.shutdown()
         self.server.server_close()
         self.temp.cleanup()
@@ -342,6 +351,23 @@ class PhoenixVisionTests(unittest.TestCase):
         self.assertEqual(final["transcript"]["final_count"], 1)
         self.assertEqual(self.state.audio_engine.partials_seen, 1)
         self.assertEqual(self.state.audio_engine.finals_seen, 1)
+        self.assertEqual(
+            [item["kind"] for item in final["queued_events"]], ["final"])
+        queue = final["transcript"]["queue"]
+        self.assertTrue(queue["persistent"])
+        self.assertEqual(queue["depth"], 2)
+        self.assertEqual(queue["unacked"], 2)
+        self.assertEqual(queue["handed_to_decision"], 2)
+        self.assertEqual(
+            [item["kind"] for item in queue["recent"]],
+            ["partial", "final"])
+        self.assertEqual(queue["recent"][0]["utterance_id"],
+                         queue["recent"][1]["utterance_id"])
+        instruction = final["concurrent_runtime"]["current_instruction"]
+        self.assertEqual(instruction["text"], "Phoenix can you hear me")
+        self.assertFalse(instruction["partial"])
+        self.assertEqual(instruction["id"],
+                         queue["recent"][1]["utterance_id"])
         payload = self.client.json(
             "GET", "/audio_tokens?seconds=1&require_wake=0")
         self.assertEqual(payload["transcript"]["final_text"],
@@ -355,6 +381,73 @@ class PhoenixVisionTests(unittest.TestCase):
                          "unavailable")
         self.assertIn("unavailable",
                       unavailable["transcript"]["error"])
+
+
+    def test_transcript_queue_persists_ack_and_dedupes(self):
+        self.state.settings["observation_enabled"] = True
+        for kind, text in (("partial_text", "open the browser"),
+                           ("partial_text", "open the browser"),
+                           ("final_text", "open the browser please")):
+            result = self.client.json("POST", "/microphone/transcript", {
+                "available": True, "status": "listening",
+                "partial_text": text if kind == "partial_text" else "",
+                "final_text": text if kind == "final_text" else "",
+                "device_label": "Exact USB Microphone"})
+        self.assertEqual(result["transcript"]["queue"]["depth"], 2)
+        events = self.client.json("GET", "/transcript_events")
+        self.assertEqual([item["kind"] for item in events["events"]],
+                         ["partial", "final"])
+        acked = self.client.json("POST", "/transcript_ack", {
+            "sequence": events["events"][0]["sequence"],
+            "event_id": events["events"][0]["event_id"]})
+        self.assertEqual(acked["queue"]["unacked"], 1)
+        # A fresh engine over the same data folder restores the queue,
+        # the acknowledgement cursor and the next sequence.
+        restored = BridgeState(
+            backend=MockBackend(), token="test-token",
+            audit_path=self.root / "audit.jsonl",
+            stop_path=self.root / "STOP")
+        try:
+            summary = restored._transcript_snapshot()["queue"]
+            self.assertEqual(summary["depth"], 2)
+            self.assertEqual(summary["unacked"], 1)
+            self.assertEqual(summary["last_sequence"], 2)
+            self.assertEqual(summary["recent"][1]["text"],
+                             "open the browser please")
+            self.assertEqual(
+                summary["recent"][1]["decision"]["status"], "handed")
+            remaining = restored.transcript_events_after()
+            self.assertEqual(
+                [item["kind"] for item in remaining["events"]], ["final"])
+        finally:
+            if restored.concurrent_controller is not None:
+                restored.concurrent_controller.stop()
+
+    def test_transcript_ack_ordering_and_event_identity(self):
+        self.state.settings["observation_enabled"] = True
+        for text in ("first words", "second words"):
+            self.client.json("POST", "/microphone/transcript", {
+                "available": True, "status": "listening",
+                "partial_text": "", "final_text": text,
+                "device_label": "Exact USB Microphone"})
+        events = self.client.json("GET", "/transcript_events")["events"]
+        self.assertEqual(len(events), 2)
+        # Wrong event id at a colliding sequence is refused.
+        with self.assertRaises(RuntimeError):
+            self.client.json("POST", "/transcript_ack", {
+                "sequence": events[0]["sequence"],
+                "event_id": events[1]["event_id"]})
+        # Future ack waits pending and cannot skip the first event.
+        future = self.client.json("POST", "/transcript_ack", {
+            "sequence": events[1]["sequence"],
+            "event_id": events[1]["event_id"]})
+        self.assertEqual(future["queue"]["unacked"], 2)
+        self.assertEqual(future["queue"]["pending_acks"], 1)
+        first = self.client.json("POST", "/transcript_ack", {
+            "sequence": events[0]["sequence"],
+            "event_id": events[0]["event_id"]})
+        self.assertEqual(first["queue"]["unacked"], 0)
+        self.assertEqual(first["queue"]["pending_acks"], 0)
 
     def test_browser_microphone_state_devices_and_silence(self):
         self.state.settings["observation_enabled"] = True

@@ -382,7 +382,7 @@ class RuntimeTests(unittest.TestCase):
                 self.assertTrue(executed)
                 self.assertTrue(state_path.exists())
                 saved = json.loads(state_path.read_text())
-                self.assertEqual(saved["version"], "5.0.5")
+                self.assertEqual(saved["version"], "5.0.7")
             finally:
                 controller.stop()
 
@@ -465,7 +465,10 @@ class BridgeIntegrationTests(unittest.TestCase):
 
         try:
             call("POST", "/arm", {"minutes": 5, "reason": "test", "scope": "full", "full_takeover": True})
-            started = call("POST", "/concurrent/start", {"mode": "full_takeover"})
+            state.frame(max_width=640)
+            started = call("POST", "/concurrent/start", {"mode": "guide"})
+            self.assertEqual(
+                started["concurrent_runtime"]["safety"]["mode"], "full_takeover")
             self.assertTrue(started["concurrent_runtime"]["running"])
             result = call(
                 "POST",
@@ -513,7 +516,7 @@ class BridgeIntegrationTests(unittest.TestCase):
             "/concurrent/interrupt",
         ):
             self.assertIn(path, source)
-        self.assertEqual(phoenixvision.VERSION, "5.0.5")
+        self.assertEqual(phoenixvision.VERSION, "5.0.7")
         self.assertTrue(hasattr(phoenixvision.BridgeState, "concurrent_instruction"))
         self.assertTrue(hasattr(phoenixvision.Client, "concurrent_instruction"))
 

@@ -2,7 +2,6 @@ const PAIR_TTL_MS = 10 * 60 * 1000;
 const RATE_WINDOW_MS = 10 * 60 * 1000;
 const FRAME_STALE_MS = 5000;
 const AUDIO_STALE_MS = 10000;
-const CLOCK_SKEW_MS = 5000;
 const PENDING_TIMEOUT_MS = 30000;
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_FRAME_CHARS = 8 * 1024 * 1024;
@@ -12,18 +11,25 @@ const VAULT_SETUP_TTL_MS = 15 * 60 * 1000;
 const VAULT_PBKDF2_ITERATIONS = 50000;
 const VAULT_LOCKOUT_MS = 15 * 60 * 1000;
 const MAX_VOICE_PCM_CHARS = 200000;
+const MAX_TRANSCRIPT_EVENTS = 200;
+const MAX_TRANSCRIPT_TEXT_CHARS = 4000;
 
 const GET_ENGINE_ROUTES = [
   '/health', '/state', '/windows', '/elements', '/find', '/active',
   '/elements_diff', '/settings', '/context', '/tile_delta', '/frame_delta',
   '/audio_tokens', '/agent/state', '/agent/outbound', '/microphone_state',
   '/visual_state', '/concurrent_state', '/controller_state', '/controller/tray',
+  '/transcript_events',
   '/temporal', '/frame',
 ];
 
+// Arm and settings stay local. The relay can disarm and stop, and
+// it can act only inside a session Zenas armed on the computer in
+// a mode Zenas chose there. It can never arm itself or leave
+// guide or dry run by changing settings through the relay.
 const POST_ENGINE_ROUTES = [
-  '/arm', '/disarm', '/stop', '/action', '/batch', '/speak', '/listen',
-  '/privacy', '/overlay', '/wait_change', '/settings', '/browser', '/assert',
+  '/disarm', '/stop', '/action', '/batch', '/speak', '/listen',
+  '/privacy', '/overlay', '/wait_change', '/browser', '/assert',
   '/verify_target', '/calibration', '/frame_pump/start', '/frame_pump/stop',
   '/speak/interrupt', '/draw', '/point', '/visual_crop', '/temporal_mark',
   '/intent', '/plan_cancel', '/concurrent/start', '/concurrent/stop',
@@ -31,7 +37,7 @@ const POST_ENGINE_ROUTES = [
   '/controller/instruction', '/controller/action', '/controller/interrupt',
   '/controller/heartbeat', '/controller/update_check',
   '/controller/relay_health', '/agent/message', '/agent/observation',
-  '/clear_overlay',
+  '/transcript_ack', '/clear_overlay',
 ];
 
 const FORWARDED_ROUTES = new Map();
@@ -50,6 +56,7 @@ const OWN_ROUTES = new Map([
   ['/health', new Set(['GET'])],
   ['/latest-frame', new Set(['GET'])],
   ['/latest-audio', new Set(['GET'])],
+  ['/transcript-events', new Set(['GET'])],
   ['/perception', new Set(['GET'])],
   ['/voice', new Set(['GET'])],
   ['/voice/setup/begin', new Set(['POST'])],
@@ -144,6 +151,8 @@ export class Relay {
     this.phoneAudioCount = 0;
     this.phoneSpeechChunks = 0;
     this.relayStats = {};
+    this.transcriptQueue = null;
+    this.transcriptWriteQueue = Promise.resolve();
     this.streamRejections = {frame_stale:0,frame_future:0,frame_sequence:0,frame_invalid:0,audio_stale:0,audio_future:0,audio_sequence:0,audio_invalid:0};
   }
 
@@ -198,6 +207,17 @@ export class Relay {
     this.lastAudioSequence = 0;
   }
 
+  relayCounters() {
+    return {
+      ...this.relayStats,
+      stream_rejections: {...this.streamRejections},
+      frame_count: this.frameCount,
+      audio_count: this.audioCount,
+      last_frame_sequence: this.lastFrameSequence,
+      last_audio_sequence: this.lastAudioSequence,
+    };
+  }
+
   acceptStreamMessage(server, msg) {
     const isFrame = msg.type === 'frame';
     const staleLimit = isFrame ? FRAME_STALE_MS : AUDIO_STALE_MS;
@@ -205,8 +225,20 @@ export class Relay {
     let capturedAt = Number(msg.captured_at_ms);
     if (!Number.isFinite(capturedAt)) capturedAt = receivedAt;
     if (msg.relay_stats && typeof msg.relay_stats === 'object') this.relayStats = {...msg.relay_stats};
-    if (capturedAt > receivedAt + CLOCK_SKEW_MS) { this.streamRejections[(isFrame?'frame':'audio')+'_future']++; return; }
-    if (receivedAt - capturedAt > staleLimit) { this.streamRejections[(isFrame?'frame':'audio')+'_stale']++; return; }
+    // Freshness is judged on the relay clock, never by comparing the
+    // PC clock against the worker clock. A PC clock even a few
+    // seconds behind made every arriving frame look stale, so the
+    // persistent stream was rejected forever while frames arrived
+    // on time, and a smaller offset inflated every reported age.
+    // The agent keeps only the newest unsent frame and bounds each
+    // send, so receipt time is the stream freshness. A capture that
+    // itself took longer than the stale limit is still refused, and
+    // the raw capture stamp plus clock offset stay on the record.
+    const captureDuration = Number(msg.capture_duration_ms);
+    if (Number.isFinite(captureDuration) && captureDuration > staleLimit) {
+      this.streamRejections[(isFrame?'frame':'audio')+'_stale']++;
+      return;
+    }
 
     const sequence = Number(msg.sequence);
     const hasSequence = Number.isSafeInteger(sequence) && sequence > 0;
@@ -219,6 +251,7 @@ export class Relay {
         ...msg,
         captured_at_ms: capturedAt,
         received_at_ms: receivedAt,
+        clock_offset_ms: receivedAt - capturedAt,
       };
       this.frameCount++;
       return;
@@ -233,6 +266,7 @@ export class Relay {
       ...msg,
       captured_at_ms: capturedAt,
       received_at_ms: receivedAt,
+      clock_offset_ms: receivedAt - capturedAt,
     };
     this.audioCount++;
   }
@@ -240,10 +274,169 @@ export class Relay {
   freshLatest(kind) {
     const latest = kind === 'frame' ? this.latestFrame : this.latestAudio;
     if (!latest || !this.agent) return {value: null, ageMs: null, stale: true};
-    const ageMs = Math.max(0, Date.now() - latest.captured_at_ms);
+    // Age is time since the relay received this frame or batch, on
+    // one clock. capture_age_ms keeps the raw cross clock figure for
+    // diagnosis without letting PC clock skew poison freshness.
+    const now = Date.now();
+    const receivedAt = Number(latest.received_at_ms);
+    const ageMs = Math.max(0, now - (Number.isFinite(receivedAt)
+      ? receivedAt : latest.captured_at_ms));
+    const captureAgeMs = Math.max(0, now - latest.captured_at_ms);
     const staleLimit = kind === 'frame' ? FRAME_STALE_MS : AUDIO_STALE_MS;
     if (ageMs > staleLimit) return {value: null, ageMs, stale: true};
-    return {value: {...latest, age_ms: ageMs}, ageMs, stale: false};
+    return {
+      value: {...latest, age_ms: ageMs, capture_age_ms: captureAgeMs},
+      ageMs,
+      stale: false,
+    };
+  }
+
+  async loadTranscriptQueue() {
+    if (Array.isArray(this.transcriptQueue)) return this.transcriptQueue;
+    const stored = await this.state.storage.get('transcript:queue');
+    const queue = Array.isArray(stored) ? stored : [];
+    // Repair queues written before relay sequence ownership.
+    // Phone events and engine events once shared one sequence
+    // space, so different events could carry the same sequence
+    // and an acknowledgement could advance the wrong cursor.
+    // Repaired events keep their order and source sequence, and
+    // receive unique relay sequences above every old value.
+    let previous = 0;
+    let needsRepair = false;
+    for (const event of queue) {
+      const sequence = Number(event && event.sequence);
+      if (!Number.isSafeInteger(sequence) || sequence <= previous ||
+          !Number.isSafeInteger(Number(event.relay_sequence)) ||
+          Number(event.relay_sequence) !== sequence ||
+          !('source_sequence' in event)) {
+        needsRepair = true;
+        break;
+      }
+      previous = sequence;
+    }
+    if (needsRepair && queue.length) {
+      let next = Math.max(
+        0, ...queue.map(event => Number(event.sequence) || 0)) + 1;
+      for (const event of queue) {
+        const oldSequence = Number(event.sequence);
+        const isPhone = String(event.source || '')
+          .startsWith('phone');
+        event.source_sequence = !isPhone &&
+          Number.isSafeInteger(oldSequence) && oldSequence > 0
+          ? oldSequence : null;
+        event.sequence = next;
+        event.relay_sequence = next;
+        next++;
+      }
+      await this.state.storage.put('transcript:queue', queue);
+    }
+    this.transcriptQueue = queue;
+    return this.transcriptQueue;
+  }
+
+  transcriptSummary(queue) {
+    const events = Array.isArray(queue) ? queue : [];
+    const partials = events.filter(event => event.kind === 'partial');
+    const finals = events.filter(event => event.kind === 'final');
+    return {
+      persistent: true,
+      depth: events.length,
+      partial_count: partials.length,
+      final_count: finals.length,
+      last_sequence: events.length
+        ? Math.max(...events.map(event => Number(event.sequence || 0)))
+        : 0,
+      last_relay_sequence: events.length
+        ? Math.max(...events.map(
+            event => Number(event.relay_sequence || event.sequence || 0)))
+        : 0,
+      partial_text: events.length && events[events.length - 1].kind === 'partial'
+        ? events[events.length - 1].text : '',
+      final_text: finals.length ? finals[finals.length - 1].text : '',
+      recent: events.slice(-12),
+    };
+  }
+
+  async appendTranscriptEvent(raw) {
+    // Serialized writes keep order when partial and final arrive
+    // close together, and storage makes the queue survive a relay
+    // restart. Deduplication by event id makes agent resends safe.
+    const work = async () => {
+      if (!raw || typeof raw !== 'object') return null;
+      const kind = raw.kind === 'final' ? 'final'
+        : raw.kind === 'partial' ? 'partial' : '';
+      const text = String(raw.text || '').replace(/\s+/g, ' ').trim()
+        .slice(0, MAX_TRANSCRIPT_TEXT_CHARS);
+      if (!kind || !text) return null;
+      const queue = await this.loadTranscriptQueue();
+      const eventId = String(raw.event_id || '').slice(0, 80);
+      if (eventId && queue.some(event => event.event_id === eventId)) {
+        return queue.find(event => event.event_id === eventId);
+      }
+      const last = queue[queue.length - 1];
+      // Text repeat dedup applies only to phone events with no
+      // event identity. An engine event always keeps its own
+      // record, even when its words repeat the previous event.
+      if (!eventId && last && last.kind === kind &&
+          last.text === text &&
+          String(last.source || '') === String(raw.source || '')) {
+        return last;
+      }
+      // The relay owns queue sequence. Engine sequence is kept
+      // separately as source sequence for acknowledgement, and
+      // phone events have no source sequence. The two spaces can
+      // never collide in the queue or in an acknowledgement.
+      const sequence = queue.length
+        ? Math.max(...queue.map(
+            item => Number(item.relay_sequence || item.sequence || 0))) + 1
+        : 1;
+      const sourceSequence = eventId &&
+        Number.isSafeInteger(Number(raw.sequence)) &&
+        Number(raw.sequence) > 0
+        ? Number(raw.sequence) : null;
+      const event = {
+        event_id: eventId || ('relay ' + Date.now() + ' ' + sequence),
+        sequence,
+        relay_sequence: sequence,
+        source_sequence: sourceSequence,
+        kind,
+        partial: kind === 'partial',
+        text,
+        epoch: Number(raw.epoch) || Date.now() / 1000,
+        received_at_ms: Date.now(),
+        source: String(raw.source || 'browser_speech_recognition')
+          .slice(0, 80),
+        device_label: String(raw.device_label || '').slice(0, 300),
+        utterance_id: String(raw.utterance_id || '').slice(0, 120),
+        decision: raw.decision && typeof raw.decision === 'object'
+          ? raw.decision : {status: 'queued'},
+      };
+      queue.push(event);
+      while (queue.length > MAX_TRANSCRIPT_EVENTS) queue.shift();
+      this.transcriptQueue = queue;
+      await this.state.storage.put('transcript:queue', queue);
+      return event;
+    };
+    const run = this.transcriptWriteQueue.then(work, work);
+    this.transcriptWriteQueue = run.catch(() => {});
+    return run;
+  }
+
+  async acceptTranscriptMessage(server, msg) {
+    if (msg.relay_stats && typeof msg.relay_stats === 'object') {
+      this.relayStats = {...msg.relay_stats};
+    }
+    const event = await this.appendTranscriptEvent(msg.event);
+    if (event && event.source_sequence && this.agent === server) {
+      try {
+        server.send(JSON.stringify({
+          type: 'transcript_ack',
+          sequence: event.source_sequence,
+          relay_sequence: event.relay_sequence,
+          event_id: event.event_id,
+        }));
+      } catch {}
+    }
   }
 
   connectAgent(request) {
@@ -274,6 +467,10 @@ export class Relay {
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'frame' || msg.type === 'audio_tokens') {
           this.acceptStreamMessage(server, msg);
+          return;
+        }
+        if (msg.type === 'transcript_event') {
+          this.acceptTranscriptMessage(server, msg).catch(() => {});
           return;
         }
         if (msg.id && this.pending.has(msg.id)) {
@@ -400,7 +597,12 @@ export class Relay {
     for(let i=0;i<binary.length;i+=2){let v=binary.charCodeAt(i)|(binary.charCodeAt(i+1)<<8);if(v>=32768)v-=65536;const n=v/32768;sum+=n*n;peak=Math.max(peak,Math.abs(n));}
     const rms=Math.sqrt(sum/samples);const speech=rms>0.01&&peak>0.03;
     this.phoneAudioCount++;if(speech)this.phoneSpeechChunks++;
-    this.latestPhoneAudio={source:'phone_real_microphone',device_label:String(data.device_label||'Phone microphone').slice(0,120),sample_rate:16000,channels:1,format:'pcm_s16le',pcm_base64:data.pcm_base64,rms,peak,speech,transcript:String(data.transcript||'').slice(0,1000),sequence:this.phoneAudioCount,captured_at_ms:Date.now()};
+    this.latestPhoneAudio={source:'phone_real_microphone',device_label:String(data.device_label||'Phone microphone').slice(0,120),sample_rate:16000,channels:1,format:'pcm_s16le',pcm_base64:data.pcm_base64,rms,peak,speech,transcript:String(data.transcript||data.final_text||data.partial_text||'').slice(0,1000),partial_text:String(data.partial_text||'').slice(0,1000),final_text:String(data.final_text||'').slice(0,1000),sequence:this.phoneAudioCount,captured_at_ms:Date.now()};
+    for (const [kind, text] of [['partial', data.partial_text], ['final', data.final_text]]) {
+      if (typeof text === 'string' && text.trim()) {
+        await this.appendTranscriptEvent({kind, text, source:'phone_speech_recognition', device_label:String(data.device_label||'Phone microphone').slice(0,120)});
+      }
+    }
     return jsonResponse({ok:true,count:this.phoneAudioCount,speech_chunks:this.phoneSpeechChunks,rms,peak,speech});
   }
   voiceState(){
@@ -410,7 +612,7 @@ export class Relay {
   voicePage(){
     const html=`<!doctype html><html><head><meta name=viewport content="width=device-width,initial-scale=1"><title>Phoenix Voice</title><style>body{font-family:system-ui;background:#07111f;color:white;margin:0;padding:24px}main{max-width:560px;margin:auto}button,input{width:100%;padding:16px;border-radius:14px;border:0;font-size:18px;margin:10px 0}button{background:#22c55e;color:#04120a;font-weight:800}#wave{display:flex;gap:3px;align-items:center;height:90px;margin:24px 0}.bar{flex:1;background:#38bdf8;border-radius:9px;min-height:4px;transition:height .08s}.meta{opacity:.85;line-height:1.5}</style></head><body><main><h1>Phoenix Voice</h1><p>Real phone microphone only. No fake input.</p><div id=setup style="display:none"><p>Create your master password vault. This page is the secure entry. Never send the password in chat.</p><input id=newpass type=password placeholder="Create master password, 12 plus characters" autocomplete=new-password><input id=confirmpass type=password placeholder="Confirm master password" autocomplete=new-password><button id=create>Create master password vault</button></div><div id=login><input id=password type=password placeholder="Master password" autocomplete=current-password><button id=start>Log in and connect microphone</button><button id=logout style="display:none;background:#334155;color:white">Log out</button></div><div id=wave></div><div class=meta id=state>Checking vault.</div><div class=meta id=device></div><div class=meta id=transcript></div></main><script>
 const wave=document.getElementById('wave');for(let i=0;i<48;i++){let d=document.createElement('div');d.className='bar';d.style.height='4px';wave.appendChild(d)}
-let session='',seq=0,transcript='';
+let session='',seq=0,transcript='',partialText='',pendingFinal='';
 async function post(path,body,auth){let r=await fetch(path,{method:'POST',headers:{'content-type':'application/json',...(auth?{authorization:'Bearer '+session}:{})},body:JSON.stringify(body)});let j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
 function downsample(input,rate){let ratio=rate/16000,out=new Int16Array(Math.floor(input.length/ratio));for(let i=0;i<out.length;i++){let v=Math.max(-1,Math.min(1,input[Math.floor(i*ratio)]));out[i]=v<0?v*32768:v*32767}return out}
 function b64(bytes){let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s)}
@@ -422,11 +624,11 @@ document.getElementById('start').onclick=async()=>{try{
 let login=await post('/voice/login',{password:document.getElementById('password').value});session=login.session;sessionStorage.setItem('phoenixVoiceSession',session);document.getElementById('password').value='';document.getElementById('logout').style.display='block';
 let stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
 let track=stream.getAudioTracks()[0];document.getElementById('device').textContent='Device: '+(track.label||'Real phone microphone');
-const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(SR){let rec=new SR();rec.continuous=true;rec.interimResults=true;rec.onresult=e=>{transcript='';for(let r of e.results)transcript+=r[0].transcript;document.getElementById('transcript').textContent=transcript};try{rec.start()}catch{}}
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(SR){let rec=new SR();rec.continuous=true;rec.interimResults=true;rec.onresult=e=>{let partial='',final='';for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];if(r.isFinal)final+=r[0].transcript;else partial+=r[0].transcript}partialText=partial.trim();if(final.trim())pendingFinal=final.trim();transcript=pendingFinal||partialText;document.getElementById('transcript').textContent=(pendingFinal?'FINAL ':'PARTIAL ')+transcript};try{rec.start()}catch{}}
 let ctx=new AudioContext();await ctx.resume();let src=ctx.createMediaStreamSource(stream);let node=ctx.createScriptProcessor(4096,1,1);src.connect(node);node.connect(ctx.destination);
 node.onaudioprocess=async e=>{let input=e.inputBuffer.getChannelData(0);let sum=0,peak=0;for(let v of input){sum+=v*v;peak=Math.max(peak,Math.abs(v))}let rms=Math.sqrt(sum/input.length);let bars=wave.children;for(let i=0;i<bars.length;i++)bars[i].style.height=Math.max(4,Math.min(90,4+rms*500*(0.5+Math.random())))+'px';
 document.getElementById('state').textContent=(rms>0.01?'Listening · speech':'Listening · silence')+' · RMS '+rms.toFixed(4)+' · peak '+peak.toFixed(3);
-let pcm=downsample(input,ctx.sampleRate);await post('/voice/audio',{pcm_base64:b64(new Uint8Array(pcm.buffer)),device_label:track.label||'Real phone microphone',transcript},true).catch(err=>document.getElementById('state').textContent=err.message)};
+let pcm=downsample(input,ctx.sampleRate);const sentFinal=pendingFinal;await post('/voice/audio',{pcm_base64:b64(new Uint8Array(pcm.buffer)),device_label:track.label||'Real phone microphone',transcript,partial_text:partialText,final_text:sentFinal},true).then(()=>{if(pendingFinal===sentFinal)pendingFinal=''}).catch(err=>document.getElementById('state').textContent=err.message)};
 }catch(e){document.getElementById('state').textContent='Microphone failed: '+e.name+' '+e.message}};
 </script></body></html>`;
     return new Response(html,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','content-security-policy':"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:"}});
@@ -511,7 +713,19 @@ let pcm=downsample(input,ctx.sampleRate);await post('/voice/audio',{pcm_base64:b
       return jsonResponse(
         {ok: false, error: 'agent disconnected'}, 503);
     }
-    const id = crypto.randomUUID();
+    const suppliedId = request.headers.get('idempotency-key') ||
+      request.headers.get('x-phoenix-command-id') || '';
+    if (suppliedId &&
+        !/^[A-Za-z0-9._:-]{1,200}$/.test(suppliedId)) {
+      return jsonResponse(
+        {ok: false, error: 'command id is invalid'}, 400);
+    }
+    const id = suppliedId || crypto.randomUUID();
+    if (this.pending.has(id)) {
+      return jsonResponse(
+        {ok: false, error: 'duplicate command is already in progress',
+         duplicate: true}, 409);
+    }
     const payload = {
       id,
       method: request.method,
@@ -580,6 +794,15 @@ let pcm=downsample(input,ctx.sampleRate);await post('/voice/audio',{pcm_base64:b
       if (url.pathname === '/voice/vault-state') return jsonResponse(await this.vaultState());
       if (url.pathname === '/voice/audio') return this.acceptPhoneAudio(request);
       if (url.pathname === '/voice/state') return jsonResponse(this.voiceState());
+      if (url.pathname === '/transcript-events') {
+        const queue = await this.loadTranscriptQueue();
+        const after = Number(url.searchParams.get('after') || 0);
+        const events = Number.isFinite(after) && after > 0
+          ? queue.filter(event => Number(event.sequence || 0) > after)
+          : queue;
+        return jsonResponse({ok: true, events: events.slice(-200),
+          transcript: this.transcriptSummary(queue)});
+      }
       if (url.pathname === '/pair/create') return this.createPair(request);
       if (url.pathname === '/pair/redeem') return this.redeemPair(request);
       if (url.pathname === '/health') {
@@ -599,6 +822,7 @@ let pcm=downsample(input,ctx.sampleRate);await post('/voice/audio',{pcm_base64:b
           relay_counters: this.relayCounters(),
           pending_count: this.pending.size,
           phone_voice: this.voiceState(),
+          transcript: this.transcriptSummary(await this.loadTranscriptQueue()),
           lanes: [
             'live_visual_stream', 'live_audio_stream',
             'agent_perception_reasoning', 'computer_actions',
@@ -636,6 +860,8 @@ let pcm=downsample(input,ctx.sampleRate);await post('/voice/audio',{pcm_base64:b
           audio_count: this.audioCount,
           relay_counters: this.relayCounters(),
           phone_voice: this.voiceState(),
+          transcript: this.transcriptSummary(await this.loadTranscriptQueue()),
+          transcript_events: (await this.loadTranscriptQueue()).slice(-50),
           overlap: true,
         });
       }

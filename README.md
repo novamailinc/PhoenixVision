@@ -1,3 +1,13 @@
+## Version 5.0.7 safety blockers fixed
+
+Arm and mode authority stay on the computer. The relay can disarm and stop, and it can act only inside a session Zenas armed locally in a mode Zenas chose locally. Relay arm and relay settings requests are refused in the worker and in the relay agent. Guide and dry run hold every mutating path, including direct actions, published controller actions, concurrent proposals and browser actions. Local full access aligns the visible mode to full takeover, and choosing guide or dry run locally ends full takeover at once.
+
+Precise direct and published actions need measured fresh sight from the capture path. A caller supplied frame age can never create sight evidence, so a direct published click with a claimed fresh age and no captured frame is refused as stale. Duplicate commands execute at most once. The published controller, the direct action path, the browser path and the relay request path keep executed records, and a replay returns the stored record instead of running again. Transcript queue sequence belongs to the relay, engine source sequence is kept separately, phone events cannot collide with engine events, and acknowledgement advances only in event order by event id. The workflow and DEB version both derive from version.json, with every version source checked before build.
+
+## Version 5.0.6 persistent transcript queue and decision handoff
+
+Partial and final speech recognition results now enter a persistent ordered queue on the machine, survive restart, relay as individual acknowledged events, and hand to the concurrent decision loop with one utterance id from first partial to final. The console voice section shows queue depth, relay waiting count, decision handoff count and recent partial and final rows. Detail in [RELEASE_NOTES_5_0_6.md](RELEASE_NOTES_5_0_6.md).
+
 ## Version 5.0.4 relay frame and transcript repair
 
 Relay frames now carry capture completion time, bounded local and websocket operations, latest only frame replacement, control and audio priority, reconnect after send stalls, and exact counters. PC browser speech recognition sends partial and final transcripts beside real PCM, with exact unavailable state. Detail in [RELEASE_NOTES_5_0_4.md](RELEASE_NOTES_5_0_4.md).
@@ -27,6 +37,24 @@ The agent own visible hand: a bold black arrow pointer with thick white outline 
 ## Benchmark
 
 Phoenix Vision speed is measured in public with proof files in this repository. The numbers below come from the Linux proof runs recorded in [PROOF_4_5_0.json](PROOF_4_5_0.json), [PROOF_4_4_0.json](PROOF_4_4_0.json), [PROOF_LINUX_SPEED.json](PROOF_LINUX_SPEED.json), [PROOF_4_2_0.json](PROOF_4_2_0.json) and [PROOF_4_1_0.json](PROOF_4_1_0.json). [BENCHMARK.md](BENCHMARK.md) keeps the wider benchmark notes and targets.
+
+### Latest measured results, version 5.0.7
+
+Safety, control, transcript and frame proof on the Linux VM with an installed DEB. Proof files [PROOF_5_0_7.json](PROOF_5_0_7.json) and [PROOF_5_0_7_TRANSCRIPT.json](PROOF_5_0_7_TRANSCRIPT.json). Release notes [RELEASE_NOTES_5_0_7.md](RELEASE_NOTES_5_0_7.md).
+
+| Area | Measured result | Proof detail |
+| --- | ---: | --- |
+| Relay arm authority | Relay arm and relay settings refused 400 | Arm and mode stay local. Relay disarm returned 200 with armed false |
+| Guide hold | Relay click refused 403 in guide mode | Guide and dry run hold every mutating path |
+| Measured fresh sight | Stale click refused at 1296.2 milliseconds | Limit 750.0 milliseconds. Caller supplied age creates no sight evidence |
+| Duplicate command | Replay returned executed record, no extra click | Target clicks stayed 2 after the second distinct command and its replay |
+| Mouse move | 15.65 milliseconds to target centre 250, 202 | Companion cursor on target, click and keyboard verified in the target window |
+| Transcript queue | 4 saved, 2 waiting relay, 4 handed to decision | Partial and final order kept across restart, acknowledgement in event order |
+| Frame stream | Worker frame age 8 milliseconds, perception age 27 milliseconds | 12 relay frames, sequences 1 to 12, zero worker rejections |
+| Console preview | Continuous 69 frames, frame age label 229.32 milliseconds | Throttled VM capture and encode included. Encode mean 309.808 milliseconds in the sampled stream |
+| Targeted tests | 43 Python tests OK plus worker node PASS | Relay agent, relay worker and controller. Full suite runs in Actions on Windows and Linux |
+
+Physical PC microphone, physical PC control and Photoshop remain unproven until Zenas runs the approved build on his PC. Executor speed is not integrated decision speed. The live decision benchmark measured observation to decision at 7576.285 milliseconds mean through tool delivery, about 6.51 complete successful cycles a minute before batching gains, while capture, transport and execution stayed in milliseconds.
 
 ### Latest measured results, version 4.8.0
 

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-VERSION = "5.0.5"
+VERSION = "5.0.7"
 CURSOR_STATES = ("idle", "listening", "thinking", "working", "paused", "error", "done")
 PRIORITIES = {"stop": 0, "correction": 1, "user": 2, "background": 3}
 MODES = ("guide", "dry_run", "background", "drive", "full_takeover")
@@ -87,6 +87,8 @@ class Action:
     correction_key: str = ""
     correction_attempt: int = 0
     accepted: bool = True
+    duplicate: bool = False
+    duplicate_record: Dict[str, Any] = field(default_factory=dict)
 
 
 class Metrics:
@@ -230,6 +232,9 @@ class PersistentController:
         self.latest_frame_sequence = 0
         self._correction_keys: set = set()
         self._correction_order: deque = deque(maxlen=256)
+        self._executed_records: Dict[str, Dict[str, Any]] = {}
+        self._executed_order: deque = deque()
+        self._executing_keys: set = set()
         self._held_reported_sequence = 0
         self._load()
 
@@ -262,6 +267,29 @@ class PersistentController:
                 if isinstance(saved.get("correction_keys"), list) else []:
             if isinstance(key, str) and key:
                 self._remember_correction(key)
+        raw_executed = saved.get("executed_records", [])
+        if isinstance(raw_executed, list):
+            for item in raw_executed[-512:]:
+                if not isinstance(item, dict):
+                    continue
+                key = item.get("idempotency_key")
+                if not isinstance(key, str) or not key or len(key) > 256:
+                    continue
+                record = {
+                    "idempotency_key": key,
+                    "action": str(item.get("action", ""))[:256],
+                    "kind": str(item.get("kind", ""))[:80],
+                    "sequence": item.get("sequence")
+                    if isinstance(item.get("sequence"), int)
+                    and not isinstance(item.get("sequence"), bool) else 0,
+                    "status": str(item.get("status", "executed"))[:40],
+                    "ok": bool(item.get("ok")) if "ok" in item else None,
+                    "recorded_at": item.get("recorded_at")
+                    if isinstance(item.get("recorded_at"), (int, float))
+                    and not isinstance(item.get("recorded_at"), bool)
+                    else 0,
+                }
+                self._remember_executed(key, record)
         raw_queue = saved.get("queue", [])
         if isinstance(raw_queue, list):
             for item in raw_queue[:self.queue_capacity]:
@@ -311,6 +339,21 @@ class PersistentController:
         self._correction_keys.add(key)
         return True
 
+    def _remember_executed(
+            self, key: str, record: Dict[str, Any]) -> None:
+        if key not in self._executed_records:
+            self._executed_order.append(key)
+            while len(self._executed_order) > 512:
+                oldest = self._executed_order.popleft()
+                if oldest != key:
+                    self._executed_records.pop(oldest, None)
+        self._executed_records[key] = dict(record)
+
+    def executed_record(self, key: str) -> Optional[Dict[str, Any]]:
+        with self.lock:
+            record = self._executed_records.get(key)
+            return dict(record) if record else None
+
     def save(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         with self.lock:
@@ -338,6 +381,11 @@ class PersistentController:
                 "cursor": self.cursor.snapshot(),
                 "queue": queued,
                 "correction_keys": list(self._correction_order),
+                "executed_records": [
+                    dict(self._executed_records[key])
+                    for key in self._executed_order
+                    if key in self._executed_records
+                ],
                 "saved_at": _now(),
             }
         temporary = self.state_path.with_suffix(".tmp")
@@ -421,13 +469,19 @@ class PersistentController:
             ages.append(max(0.0, now - action.queued_monotonic_ms))
         elif action is None and self.latest_frame_captured_monotonic_ms is not None:
             ages.append(now - self.latest_frame_captured_monotonic_ms)
-        if supplied_frame_age_ms:
+        if isinstance(supplied_frame_age_ms, bool) \
+                or not isinstance(supplied_frame_age_ms, (int, float)) \
+                or not math.isfinite(float(supplied_frame_age_ms)) \
+                or float(supplied_frame_age_ms) < 0:
+            return math.inf
+        if supplied_frame_age_ms and ages:
+            # A caller supplied age may only make measured sight
+            # older. It can never create sight evidence where the
+            # capture path recorded none, so a direct published
+            # click cannot claim a fresh frame that never existed.
             if not _finite(supplied_frame_age_ms, 0.0, 3600000.0):
                 return math.inf
             ages.append(float(supplied_frame_age_ms))
-        elif isinstance(supplied_frame_age_ms, bool) \
-                or not isinstance(supplied_frame_age_ms, (int, float)):
-            return math.inf
         return max(ages) if ages else None
 
     def health(self) -> Dict[str, Any]:
@@ -459,6 +513,7 @@ class PersistentController:
                 "queue_depth": len(self.queue),
                 "queue_capacity": self.queue_capacity,
                 "held_depth": len(self.queue) if held else 0,
+                "executed_records": len(self._executed_records),
                 "held_action": held_action,
                 "frame_age_ms": round(frame_age, 3)
                 if frame_age is not None and math.isfinite(frame_age) else None,
@@ -562,9 +617,25 @@ class PersistentController:
             raise ValueError("idempotency key is invalid")
         with self.lock:
             if idempotency_key and not correction_key:
+                record = self._executed_records.get(idempotency_key)
+                if record is not None or \
+                        idempotency_key in self._executing_keys:
+                    self.metrics.count("duplicate_actions_ignored")
+                    duplicate = Action(
+                        name=name.strip(), kind=kind_value,
+                        priority=priority, payload=clean_payload,
+                        expect=expect, generation=self.generation,
+                        sequence=int((record or {}).get("sequence", 0)),
+                        idempotency_key=idempotency_key,
+                        accepted=False, duplicate=True,
+                        duplicate_record=dict(record or {
+                            "idempotency_key": idempotency_key,
+                            "status": "executing",
+                        }))
+                    self.save()
+                    return duplicate
                 for _priority, _sequence, queued in self.queue:
-                    if queued.idempotency_key == idempotency_key \
-                            and queued.generation == self.generation:
+                    if queued.idempotency_key == idempotency_key:
                         self.metrics.count("duplicate_actions_ignored")
                         return queued
             self.sequence += 1
@@ -668,6 +739,24 @@ class PersistentController:
                         "queue_depth": len(self.queue)}
             heapq.heappop(self.queue)
             payload = action.payload
+            if action.idempotency_key:
+                # Claim before execution and persist the claim. A
+                # retry, a reconnect replay or a restart after an
+                # uncertain outcome must never execute the same
+                # command twice. Refusals above do not claim, so a
+                # command refused while disarmed or stale can still
+                # run once when it is properly armed with fresh sight.
+                self._executing_keys.add(action.idempotency_key)
+                self._remember_executed(action.idempotency_key, {
+                    "idempotency_key": action.idempotency_key,
+                    "action": action.name,
+                    "kind": action.kind,
+                    "sequence": action.sequence,
+                    "status": "executing",
+                    "ok": None,
+                    "recorded_at": _now(),
+                })
+                self.save()
             self.cursor.set("working", payload.get("x"), payload.get("y"),
                             label=action.name)
         started = time.perf_counter()
@@ -689,6 +778,17 @@ class PersistentController:
                 labels = []
         with self.lock:
             self.metrics.record("action_latency_ms", latency)
+            if action.idempotency_key:
+                self._executing_keys.discard(action.idempotency_key)
+                self._remember_executed(action.idempotency_key, {
+                    "idempotency_key": action.idempotency_key,
+                    "action": action.name,
+                    "kind": action.kind,
+                    "sequence": action.sequence,
+                    "status": "executed",
+                    "ok": bool(result.get("ok", True)),
+                    "recorded_at": _now(),
+                })
             if action.generation != self.generation:
                 self.metrics.count("actions_interrupted_during_execution")
                 self.cursor.set("paused", label="Interrupted during " + action.name)

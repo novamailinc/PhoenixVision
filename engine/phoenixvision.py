@@ -59,7 +59,7 @@ except Exception:  # pragma: no cover
     DirectTransportServer = None  # type: ignore
 
 
-VERSION = "5.0.5"
+VERSION = "5.0.7"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -1612,7 +1612,19 @@ class PyAutoGuiBackend(WindowsBackend):
     def emergency_stop_pressed(self) -> bool:
         if self._is_windows:
             return super().emergency_stop_pressed()
-        return False
+        # Linux fallback backend: same Ctrl Alt Shift Escape chord,
+        # read from the X server keymap through the native helper.
+        try:
+            from phoenixx11 import emergency_chord_pressed
+            from Xlib import display as xdisplay
+            conn = getattr(self, "_emergency_display", None)
+            if conn is None:
+                conn = xdisplay.Display()
+                self._emergency_display = conn
+            return emergency_chord_pressed(conn)
+        except Exception:
+            self._emergency_display = None
+            return False
 
     def move_path(
         self,
@@ -1767,7 +1779,7 @@ class BridgeState:
             "audio_mode": "guide",
             "require_wake": False,
             "observation_enabled": False,
-            "max_frame_age_ms": 200,
+            "max_frame_age_ms": 750,
             "microphone_source": "browser",
             "microphone_device_id": "",
             "microphone_device_label": "",
@@ -1814,6 +1826,22 @@ class BridgeState:
         "partial_count": 0, "final_count": 0,
         "transcript_sequence": 0, "transcript_epoch": 0.0,
     })
+    transcript_events: List[Dict[str, Any]] = field(default_factory=list)
+    transcript_next_sequence: int = 1
+    transcript_acked_sequence: int = 0
+    transcript_utterance_counter: int = 0
+    transcript_current_utterance: str = ""
+    transcript_queue_loaded: bool = False
+    transcript_queue_error: str = ""
+    transcript_pending_acks: List[Dict[str, Any]] = field(
+        default_factory=list)
+    latest_frame_captured_monotonic_ms: Optional[float] = None
+    latest_frame_sequence: int = 0
+    executed_commands: Dict[str, Dict[str, Any]] = field(
+        default_factory=dict)
+    executed_command_order: List[str] = field(default_factory=list)
+    executed_commands_loaded: bool = False
+    executed_commands_error: str = ""
     audio_poll_lock: threading.Lock = field(default_factory=threading.Lock)
     concurrent_controller: Any = None
     published_controller: Any = None
@@ -1840,6 +1868,173 @@ class BridgeState:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         except OSError:
             pass
+
+    def effective_mode(self) -> str:
+        """The one mode every execution path must obey.
+
+        Guide and dry run are local user choices and hold every
+        mutating path. Full takeover exists only while a locally
+        armed full session is live. A settings value alone never
+        creates full takeover, and a relay request can never arm
+        or change the mode because those routes stay local.
+        """
+        if self.armed_scope in ("view", "voice"):
+            return "guide"
+        if self.refresh_armed() and self.full_takeover \
+                and self.armed_scope == "full":
+            return "full_takeover"
+        mode = str(self.settings.get("audio_mode", "guide")).lower()
+        mode = {"dry": "dry_run", "full": "full_takeover"}.get(
+            mode, mode)
+        if mode not in ("dry_run", "guide", "background", "drive",
+                        "full_takeover"):
+            return "guide"
+        if mode == "full_takeover":
+            return "drive"
+        return mode
+
+    def _note_frame_capture(
+            self, captured_monotonic_ms: float,
+            sequence: int = 0) -> None:
+        now_ms = time.monotonic() * 1000.0
+        try:
+            captured = float(captured_monotonic_ms)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(captured) or captured <= 0 \
+                or captured > now_ms:
+            return
+        with self.lock:
+            if self.latest_frame_captured_monotonic_ms is not None \
+                    and captured < \
+                    self.latest_frame_captured_monotonic_ms:
+                return
+            self.latest_frame_captured_monotonic_ms = captured
+            if sequence:
+                self.latest_frame_sequence = int(sequence)
+            controller = self.published_controller
+        if controller is not None:
+            try:
+                controller.note_frame(
+                    captured_monotonic_ms=captured,
+                    sequence=int(sequence or 0))
+            except Exception:
+                pass
+
+    def measured_frame_age_ms(self) -> Optional[float]:
+        captured = self.latest_frame_captured_monotonic_ms
+        if captured is None:
+            return None
+        return max(0.0, time.monotonic() * 1000.0 - captured)
+
+    def _frame_age_source(self) -> Any:
+        captured = self.latest_frame_captured_monotonic_ms
+        if captured is None:
+            return None
+        return {"captured_monotonic_ms": captured}
+
+    def _require_fresh_frame(self, action_type: str) -> float:
+        age = self.measured_frame_age_ms()
+        limit = float(self.settings.get("max_frame_age_ms", 750))
+        if age is None or age > limit:
+            raise PermissionError(
+                "stale frame refused for %s: measured frame age %s "
+                "exceeds %s milliseconds; fetch a fresh frame first"
+                % (action_type,
+                   "unknown" if age is None else round(age, 1),
+                   round(limit, 1)))
+        return age
+
+    def _executed_commands_path(self) -> Optional[Path]:
+        if self.audit_path is not None:
+            return self.audit_path.parent / "executed_commands.json"
+        if self.settings_path is not None:
+            return self.settings_path.parent / "executed_commands.json"
+        return None
+
+    def _load_executed_commands(self) -> None:
+        with self.lock:
+            if self.executed_commands_loaded:
+                return
+            self.executed_commands_loaded = True
+            path = self._executed_commands_path()
+            if path is None or not path.exists():
+                return
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                records = saved.get("records") \
+                    if isinstance(saved, dict) else None
+                if not isinstance(records, list):
+                    raise ValueError("executed command file is invalid")
+                for item in records[-512:]:
+                    if not isinstance(item, dict):
+                        continue
+                    key = item.get("command_id")
+                    if not isinstance(key, str) or not key \
+                            or len(key) > 256:
+                        continue
+                    if key not in self.executed_commands:
+                        self.executed_command_order.append(key)
+                    self.executed_commands[key] = dict(item)
+            except Exception as exc:
+                self.executed_commands_error = str(exc)[:300]
+
+    def _persist_executed_commands(self) -> None:
+        path = self._executed_commands_path()
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "version": VERSION,
+                "records": [
+                    dict(self.executed_commands[key])
+                    for key in self.executed_command_order
+                    if key in self.executed_commands
+                ],
+            }
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(
+                json.dumps(payload, ensure_ascii=False),
+                encoding="utf-8")
+            temporary.replace(path)
+            self.executed_commands_error = ""
+        except OSError as exc:
+            self.executed_commands_error = str(exc)[:300]
+
+    def _remember_executed_command(
+            self, key: str, record: Dict[str, Any]) -> None:
+        with self.lock:
+            if key not in self.executed_commands:
+                self.executed_command_order.append(key)
+                while len(self.executed_command_order) > 512:
+                    oldest = self.executed_command_order.pop(0)
+                    if oldest != key:
+                        self.executed_commands.pop(oldest, None)
+            self.executed_commands[key] = dict(record)
+            self._persist_executed_commands()
+
+    @staticmethod
+    def _command_id(payload: Dict[str, Any]) -> str:
+        value = payload.get("command_id", payload.get(
+            "idempotency_key", ""))
+        if value in (None, ""):
+            return ""
+        if not isinstance(value, str) or len(value) > 256 \
+                or not value.strip():
+            raise ValueError("command id is invalid")
+        return value
+
+    @staticmethod
+    def _command_fingerprint(payload: Dict[str, Any]) -> str:
+        clean = {
+            key: value for key, value in payload.items()
+            if key not in ("command_id", "idempotency_key",
+                           "frame_age_ms", "confirm", "reason")
+        }
+        return hashlib.sha256(json.dumps(
+            clean, sort_keys=True, default=str).encode(
+                "utf-8")).hexdigest()
 
     def refresh_armed(self) -> bool:
         with self.lock:
@@ -1874,7 +2069,19 @@ class BridgeState:
             self.armed_scope = scope
             self.full_takeover = bool(full_takeover and scope == "full")
             if self.full_takeover:
+                # Local full access is the latest local authority
+                # decision, so the visible mode aligns with it.
+                # Guide can only be left this way or by a local
+                # mode change, never by a relay request.
                 self.settings["full_takeover"] = True
+                self.settings["audio_mode"] = "full_takeover"
+            elif scope in ("control", "full"):
+                self.settings["full_takeover"] = False
+                if str(self.settings.get("audio_mode", "")).lower() \
+                        in ("full", "full_takeover"):
+                    self.settings["audio_mode"] = "drive"
+            else:
+                self.settings["full_takeover"] = False
             self.expected_cursor = self.backend.cursor()
             self.audit(
                 "armed",
@@ -1882,7 +2089,13 @@ class BridgeState:
             )
             controller = self.published_controller_or_none()
             if controller is not None:
-                controller.arm(scope=scope, full_takeover=self.full_takeover, mode="guide" if scope in ("view", "voice") else "drive")
+                controller.arm(scope=scope, full_takeover=self.full_takeover, mode=self.effective_mode())
+                if self.expected_cursor is not None:
+                    controller.cursor.set(
+                        "working", int(self.expected_cursor[0]),
+                        int(self.expected_cursor[1]), label="Listening")
+                    controller.cursor.set("done", label="Listening")
+                    controller.cursor.set("listening", label="Listening")
                 controller.heartbeat("bridge", "armed")
             return self.status()
 
@@ -2098,8 +2311,360 @@ class BridgeState:
         return {"ok": True, "microphone": self._microphone_combined_state(),
                 "browser_microphone": self._browser_microphone_snapshot()}
 
+    def _transcript_queue_path(self) -> Optional[Path]:
+        if self.audit_path is not None:
+            return self.audit_path.parent / "transcript_queue.json"
+        if self.settings_path is not None:
+            return self.settings_path.parent / "transcript_queue.json"
+        return None
+
+    def _load_transcript_queue(self) -> None:
+        """Restore the persistent transcript queue once per process.
+
+        Partial and final events survive an engine restart with their
+        sequence, utterance grouping, relay acknowledgement cursor and
+        decision handoff record intact. A corrupt file is reported in
+        the snapshot and never silently treated as an empty history
+        that already delivered events.
+        """
+        with self.lock:
+            if self.transcript_queue_loaded:
+                return
+            self.transcript_queue_loaded = True
+            path = self._transcript_queue_path()
+            if path is None or not path.exists():
+                return
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                events = saved.get("events") if isinstance(saved, dict) else None
+                if not isinstance(events, list):
+                    raise ValueError("transcript queue file is invalid")
+                clean = []
+                for item in events[-200:]:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("kind") not in ("partial", "final"):
+                        continue
+                    if not str(item.get("text", "")).strip():
+                        continue
+                    clean.append(dict(item))
+                self.transcript_events = clean
+                last_sequence = max(
+                    [int(item.get("sequence", 0)) for item in clean] or [0])
+                self.transcript_next_sequence = max(
+                    int(saved.get("next_sequence", 1)), last_sequence + 1)
+                self.transcript_acked_sequence = max(
+                    0, min(int(saved.get("acked_sequence", 0)),
+                           self.transcript_next_sequence - 1))
+                pending = saved.get("pending_acks", [])
+                self.transcript_pending_acks = [
+                    {"sequence": int(item["sequence"]),
+                     "event_id": str(item.get("event_id", ""))[:120]}
+                    for item in pending[-200:]
+                    if isinstance(item, dict)
+                    and isinstance(item.get("sequence"), int)
+                    and not isinstance(item.get("sequence"), bool)
+                    and item["sequence"] > self.transcript_acked_sequence
+                ] if isinstance(pending, list) else []
+                self.transcript_utterance_counter = int(
+                    saved.get("utterance_counter", 0))
+                self.transcript_current_utterance = str(
+                    saved.get("current_utterance", ""))[:120]
+                state = self.browser_microphone
+                partials = [item for item in clean
+                            if item.get("kind") == "partial"]
+                finals = [item for item in clean
+                          if item.get("kind") == "final"]
+                state["partial_count"] = len(partials)
+                state["final_count"] = len(finals)
+                state["partial_text"] = (
+                    str(clean[-1].get("text", ""))
+                    if clean and clean[-1].get("kind") == "partial" else "")
+                state["final_text"] = (
+                    str(finals[-1].get("text", "")) if finals else "")
+                state["transcript_sequence"] = last_sequence
+                state["transcript_epoch"] = float(
+                    clean[-1].get("epoch", 0.0)) if clean else 0.0
+            except Exception as exc:
+                self.transcript_queue_error = str(exc)[:300]
+
+    def _persist_transcript_queue(self) -> None:
+        path = self._transcript_queue_path()
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "version": VERSION,
+                "next_sequence": self.transcript_next_sequence,
+                "acked_sequence": self.transcript_acked_sequence,
+                "utterance_counter": self.transcript_utterance_counter,
+                "current_utterance": self.transcript_current_utterance,
+                "pending_acks": self.transcript_pending_acks[-200:],
+                "events": self.transcript_events[-200:],
+            }
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(
+                json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            temporary.replace(path)
+            self.transcript_queue_error = ""
+        except OSError as exc:
+            self.transcript_queue_error = str(exc)[:300]
+
+    def _transcript_queue_summary(self) -> Dict[str, Any]:
+        self._load_transcript_queue()
+        with self.lock:
+            events = [dict(item) for item in self.transcript_events]
+            acked = self.transcript_acked_sequence
+        unacked = [item for item in events
+                   if int(item.get("sequence", 0)) > acked]
+        handed = [item for item in events
+                  if (item.get("decision") or {}).get("status") == "handed"]
+        return {
+            "persistent": self._transcript_queue_path() is not None,
+            "depth": len(events),
+            "unacked": len(unacked),
+            "acked_sequence": acked,
+            "last_sequence": int(events[-1].get("sequence", 0))
+            if events else 0,
+            "handed_to_decision": len(handed),
+            "pending_acks": len(self.transcript_pending_acks),
+            "error": self.transcript_queue_error,
+            "recent": events[-12:],
+            "unacked_events": unacked[:50],
+        }
+
+    def _append_transcript_event(
+            self, kind: str, text: str, device_label: str,
+            now: float) -> Optional[Dict[str, Any]]:
+        """Append one distinct partial or final event and persist it.
+
+        An identical repeat of the last event is a recognition restart
+        echo, not new speech, so it is not queued twice. Partials and
+        the final that closes them share one utterance id, which is
+        also the decision loop instruction id for action handoff.
+        """
+        self._load_transcript_queue()
+        with self.lock:
+            if self.transcript_events:
+                last = self.transcript_events[-1]
+                if last.get("kind") == kind and last.get("text") == text:
+                    return None
+                if last.get("kind") == "final":
+                    self.transcript_current_utterance = ""
+            if not self.transcript_current_utterance:
+                self.transcript_utterance_counter += 1
+                self.transcript_current_utterance = (
+                    "transcript utterance %d"
+                    % self.transcript_utterance_counter)
+            event = {
+                "event_id": secrets.token_hex(12),
+                "sequence": self.transcript_next_sequence,
+                "kind": kind,
+                "partial": kind == "partial",
+                "text": text,
+                "epoch": now,
+                "source": "browser_speech_recognition",
+                "device_label": device_label[:300],
+                "utterance_id": self.transcript_current_utterance,
+                "decision": {"status": "queued"},
+            }
+            self.transcript_next_sequence += 1
+            self.transcript_events.append(event)
+            while len(self.transcript_events) > 200:
+                drop = None
+                for index, item in enumerate(self.transcript_events):
+                    if int(item.get("sequence", 0)) <= \
+                            self.transcript_acked_sequence:
+                        drop = index
+                        break
+                if drop is None:
+                    for index, item in enumerate(self.transcript_events):
+                        if item.get("kind") == "partial":
+                            drop = index
+                            break
+                self.transcript_events.pop(drop if drop is not None else 0)
+            if kind == "final":
+                self.transcript_current_utterance = ""
+            self._persist_transcript_queue()
+            return dict(event)
+
+    def _handoff_transcript_event(
+            self, queued: Dict[str, Any],
+            audio_events: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Hand one queued transcript event to the decision loop.
+
+        Partial text wakes reasoning early with partial true, so the
+        safety layer holds risky or irreversible action. The final
+        event for the same utterance marks that instruction final,
+        which is what later action proposals must cite. Text alone
+        never becomes an action in this layer.
+        """
+        kinds = [str(item.get("event", "")) for item in audio_events]
+        decision: Dict[str, Any]
+        if "stop" in kinds:
+            if self.concurrent_controller is not None:
+                try:
+                    self.concurrent_controller.interrupt(
+                        "voice stop phrase")
+                except Exception:
+                    pass
+            self.disarm("voice stop phrase")
+            decision = {"status": "stop",
+                        "instruction_id": queued.get("utterance_id", "")}
+        elif "ignored_before_wake" in kinds or "muted" in kinds:
+            decision = {"status": "withheld",
+                        "reason": kinds[0] if kinds else "withheld",
+                        "instruction_id": queued.get("utterance_id", "")}
+        else:
+            controller = self.concurrent_controller_or_none(start=False)
+            if controller is None:
+                decision = {"status": "queued_no_decision_loop",
+                            "instruction_id":
+                            queued.get("utterance_id", "")}
+            else:
+                try:
+                    controller.start()
+                    controller.set_mode(self.effective_mode())
+                    result = controller.submit_instruction(
+                        str(queued.get("text", "")),
+                        partial=bool(queued.get("partial")),
+                        source="browser transcript",
+                        instruction_id=str(
+                            queued.get("utterance_id", "")),
+                    )
+                    decision = {
+                        "status": "handed",
+                        "instruction_id": result.get("instruction_id", ""),
+                        "generation": result.get("generation"),
+                        "partial": bool(queued.get("partial")),
+                        "accepted_while_busy": bool(
+                            result.get("accepted_while_busy")),
+                    }
+                except Exception as exc:
+                    decision = {"status": "error",
+                                "error": str(exc)[:300],
+                                "instruction_id":
+                                queued.get("utterance_id", "")}
+        if "barge_in" in kinds:
+            self.backend.stop_speaking()
+        with self.lock:
+            for item in self.transcript_events:
+                if item.get("event_id") == queued.get("event_id"):
+                    item["decision"] = decision
+                    queued = dict(item)
+                    break
+            self._persist_transcript_queue()
+        self.audit("transcript_handoff", {
+            "sequence": queued.get("sequence"),
+            "kind": queued.get("kind"),
+            "chars": len(str(queued.get("text", ""))),
+            "decision": decision.get("status", ""),
+        })
+        return queued
+
+    def transcript_events_after(
+            self, after: Optional[int] = None,
+            limit: int = 50) -> Dict[str, Any]:
+        if limit < 1 or limit > 200:
+            raise ValueError("transcript event limit is invalid")
+        summary = self._transcript_queue_summary()
+        cursor = summary["acked_sequence"] if after is None else after
+        if cursor < 0:
+            raise ValueError("transcript cursor is invalid")
+        with self.lock:
+            events = [dict(item) for item in self.transcript_events
+                      if int(item.get("sequence", 0)) > cursor][:limit]
+        return {"ok": True, "events": events, "cursor": cursor,
+                "queue": {key: value for key, value in summary.items()
+                          if key != "unacked_events"}}
+
+    def transcript_ack(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Advance the relay cursor only in event order.
+
+        An acknowledgement names one event id and its engine
+        sequence. A future acknowledgement is remembered as
+        pending and cannot skip an earlier unacknowledged event.
+        A sequence that collides with a different event, such as
+        a phone event in the relay queue, never advances this
+        cursor.
+        """
+        if not isinstance(payload, dict):
+            raise ValueError("transcript ack payload must be an object")
+        self._load_transcript_queue()
+        sequence = payload.get("sequence")
+        event_id = payload.get("event_id")
+        if isinstance(sequence, bool) or not isinstance(sequence, int) \
+                or sequence < 0:
+            raise ValueError("transcript ack sequence is invalid")
+        if not isinstance(event_id, str) or not event_id.strip() \
+                or len(event_id) > 120:
+            raise ValueError("transcript ack event id is required")
+        event_id = event_id.strip()
+        with self.lock:
+            match = next((
+                item for item in self.transcript_events
+                if int(item.get("sequence", 0)) == sequence), None)
+            if match is not None and match.get("event_id") != event_id:
+                raise ValueError(
+                    "transcript ack event id does not match sequence")
+            if match is None and sequence >= \
+                    self.transcript_next_sequence:
+                raise ValueError(
+                    "transcript ack sequence was never issued")
+            if sequence > self.transcript_acked_sequence:
+                pending = {
+                    (int(item["sequence"]), item["event_id"])
+                    for item in self.transcript_pending_acks}
+                if (sequence, event_id) not in pending:
+                    self.transcript_pending_acks.append({
+                        "sequence": sequence, "event_id": event_id})
+                # Advance only over a contiguous run of present
+                # events whose acknowledgements have all arrived.
+                # Missing sequences below next_sequence were pruned
+                # after storage, so they do not block the cursor.
+                while True:
+                    present = [
+                        item for item in self.transcript_events
+                        if int(item.get("sequence", 0)) >
+                        self.transcript_acked_sequence]
+                    if not present:
+                        pending_sequences = [
+                            int(item["sequence"])
+                            for item in self.transcript_pending_acks]
+                        if pending_sequences:
+                            self.transcript_acked_sequence = max(
+                                self.transcript_acked_sequence,
+                                min(max(pending_sequences),
+                                    self.transcript_next_sequence - 1))
+                        break
+                    next_event = min(
+                        present,
+                        key=lambda item: int(item.get("sequence", 0)))
+                    next_sequence = int(next_event.get("sequence", 0))
+                    acked_ids = {
+                        (int(item["sequence"]), item["event_id"])
+                        for item in self.transcript_pending_acks}
+                    if (next_sequence,
+                            str(next_event.get("event_id", ""))) \
+                            not in acked_ids:
+                        break
+                    self.transcript_acked_sequence = next_sequence
+                self.transcript_pending_acks = [
+                    item for item in self.transcript_pending_acks
+                    if int(item["sequence"]) >
+                    self.transcript_acked_sequence]
+                self._persist_transcript_queue()
+        summary = self._transcript_queue_summary()
+        return {"ok": True,
+                "acked_sequence": summary["acked_sequence"],
+                "pending_acks": summary["pending_acks"],
+                "queue": {key: value for key, value in summary.items()
+                          if key != "unacked_events"}}
+
     def _transcript_snapshot(self) -> Dict[str, Any]:
         browser = self._browser_microphone_snapshot()
+        queue = self._transcript_queue_summary()
         return {
             "source": "browser_speech_recognition",
             "available": bool(browser.get("recognition_available")),
@@ -2112,6 +2677,7 @@ class BridgeState:
             "sequence": int(browser.get("transcript_sequence", 0)),
             "epoch": float(browser.get("transcript_epoch", 0.0)),
             "device_label": browser.get("device_label", ""),
+            "queue": queue,
         }
 
     def browser_transcript(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -2158,39 +2724,54 @@ class BridgeState:
                 "transcript text cannot arrive when recognition is "
                 "unavailable")
         now = time.time()
+        device_label = str(payload.get("device_label", ""))[:300]
+        queued_events: List[Dict[str, Any]] = []
         with self.lock:
             state = self.browser_microphone
             state["recognition_available"] = available
             state["recognition_status"] = status
             state["recognition_error"] = error
-            if payload.get("device_label"):
-                state["device_label"] = str(
-                    payload["device_label"])[:300]
+            if device_label:
+                state["device_label"] = device_label
             for kind, text in accepted:
+                queued = self._append_transcript_event(
+                    kind, text,
+                    device_label or str(state.get("device_label", "")),
+                    now)
+                if queued is None:
+                    continue
+                queued_events.append(queued)
                 if kind == "partial":
-                    if text != state.get("partial_text"):
-                        state["partial_count"] = int(
-                            state.get("partial_count", 0)) + 1
+                    state["partial_count"] = int(
+                        state.get("partial_count", 0)) + 1
                     state["partial_text"] = text
                 else:
                     state["final_text"] = text
                     state["partial_text"] = ""
                     state["final_count"] = int(
                         state.get("final_count", 0)) + 1
-                state["transcript_sequence"] = int(
-                    state.get("transcript_sequence", 0)) + 1
+                state["transcript_sequence"] = int(queued["sequence"])
                 state["transcript_epoch"] = now
-        if self.audio_engine is not None:
-            for kind, text in accepted:
-                events.extend(self.audio_engine.feed_transcript(
-                    text, partial=kind == "partial"))
+        handed_events: List[Dict[str, Any]] = []
+        for queued in queued_events:
+            produced: List[Dict[str, Any]] = []
+            if self.audio_engine is not None:
+                produced = self.audio_engine.feed_transcript(
+                    str(queued["text"]),
+                    partial=bool(queued["partial"]))
+                events.extend(produced)
+            handed_events.append(
+                self._handoff_transcript_event(queued, produced))
         return {"ok": True, "accepted": bool(accepted),
+                "queued": bool(handed_events),
+                "queued_events": handed_events,
                 "events": events,
                 "transcript": self._transcript_snapshot(),
                 "browser_microphone":
                     self._browser_microphone_snapshot(),
                 "audio_stream": self.audio_engine.state()
-                if self.audio_engine else None}
+                if self.audio_engine else None,
+                "concurrent_runtime": self.concurrent_state(start=False)}
 
     def browser_microphone_ingest(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Ingest PCM captured by the local console browser.
@@ -2321,7 +2902,9 @@ class BridgeState:
                     "error": "microphone capture unavailable in this build",
                     "transport": "pcm_stream",
                     "acoustic_features_are_speech_tokens": False,
-                    "transcript": self._transcript_snapshot()}
+                    "transcript": self._transcript_snapshot(),
+                    "transcript_events":
+                        self._transcript_queue_summary()["unacked_events"]}
         if not self.settings.get("observation_enabled") and not (
                 self.refresh_armed()
                 and self.armed_scope in ("voice", "full")):
@@ -2501,6 +3084,19 @@ class BridgeState:
             if audio_mode not in ("dry_run", "guide", "background", "drive", "full_takeover"):
                 raise ValueError("audio mode is invalid")
             merged["audio_mode"] = audio_mode
+            # Choosing guide, dry run, background or drive locally
+            # ends full takeover at once. Choosing full in settings
+            # alone never creates it. Only local full access arm
+            # creates full takeover, with the mode aligned there.
+            if audio_mode != "full_takeover":
+                self.full_takeover = False
+                merged["full_takeover"] = False
+            else:
+                merged["full_takeover"] = bool(
+                    self.full_takeover and self.refresh_armed()
+                    and self.armed_scope == "full")
+                if not merged["full_takeover"]:
+                    self.full_takeover = False
             merged["require_wake"] = bool(merged.get("require_wake", False))
             merged["observation_enabled"] = bool(
                 merged.get("observation_enabled", False))
@@ -2525,6 +3121,14 @@ class BridgeState:
             backend_settings = self.backend.configure(merged)
             merged.update(backend_settings)
             self.settings = merged
+            if self.concurrent_controller is not None:
+                try:
+                    self.concurrent_controller.set_mode(
+                        self.effective_mode())
+                except Exception:
+                    pass
+            if self.published_controller is not None:
+                self._sync_published_arm(self.published_controller)
             if merged.get("voice_muted") and self.microphone_capture:
                 try:
                     self.microphone_capture.stop()
@@ -2552,7 +3156,8 @@ class BridgeState:
                     "frame_pump_fps": fps,
                 },
             )
-            return {"ok": True, "settings": dict(self.settings)}
+            return {"ok": True, "settings": dict(self.settings),
+                    "effective_mode": self.effective_mode()}
 
     def stop_speaking(self) -> Dict[str, Any]:
         self.backend.stop_speaking()
@@ -2561,14 +3166,47 @@ class BridgeState:
 
     def browser(self, action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         action = action.lower().strip()
+        if not isinstance(payload, dict):
+            raise ValueError("browser payload must be an object")
+        payload = dict(payload)
+        command_id = self._command_id(payload)
+        payload.pop("command_id", None)
+        payload.pop("idempotency_key", None)
+        fingerprint = self._command_fingerprint(
+            {"type": "browser", "action": action, "payload": payload})
         read_actions = {"status", "elements", "text", "screenshot"}
         with self.lock:
+            if command_id:
+                self._load_executed_commands()
+                record = self.executed_commands.get(command_id)
+                if record is not None:
+                    if record.get("fingerprint") != fingerprint:
+                        raise ValueError(
+                            "command id was already used for a "
+                            "different command")
+                    return {
+                        "ok": bool(record.get("ok", True)),
+                        "duplicate": True,
+                        "executed_record": dict(record),
+                    }
             if action in read_actions:
                 self.require_scope(("view", "control", "full"))
             elif action == "close":
                 self.require_scope(("view", "voice", "control", "full"))
             else:
                 self.require_scope(("control", "full"))
+                mode = self.effective_mode()
+                if mode in ("guide", "dry_run"):
+                    raise PermissionError(
+                        "%s mode never executes browser actions" % mode)
+            if command_id and action not in read_actions:
+                self._remember_executed_command(command_id, {
+                    "command_id": command_id,
+                    "fingerprint": fingerprint,
+                    "action": "browser:" + action,
+                    "status": "executing", "ok": None,
+                    "recorded_at": time.time(),
+                })
             if self.browser_controller is None:
                 from phoenixbrowser import BrowserController
 
@@ -2577,7 +3215,28 @@ class BridgeState:
                     headless=bool(payload.get("headless", False)),
                     channel=str(payload.get("channel", "")),
                 )
-            result = self.browser_controller.call(action, payload)
+            try:
+                result = self.browser_controller.call(action, payload)
+            except Exception:
+                if command_id and action not in read_actions:
+                    self._remember_executed_command(command_id, {
+                        "command_id": command_id,
+                        "fingerprint": fingerprint,
+                        "action": "browser:" + action,
+                        "status": "executed", "ok": False,
+                        "recorded_at": time.time(),
+                    })
+                raise
+            if command_id and action not in read_actions:
+                self._remember_executed_command(command_id, {
+                    "command_id": command_id,
+                    "fingerprint": fingerprint,
+                    "action": "browser:" + action,
+                    "status": "executed",
+                    "ok": bool(result.get("ok", True))
+                    if isinstance(result, dict) else True,
+                    "recorded_at": time.time(),
+                })
             audit_payload = {
                 key: value
                 for key, value in payload.items()
@@ -2731,6 +3390,11 @@ class BridgeState:
             "armed_reason": self.armed_reason if armed else "",
             "armed_scope": self.armed_scope if armed else "none",
             "full_takeover": bool(armed and self.full_takeover),
+            "effective_mode": self.effective_mode(),
+            "measured_frame_age_ms": (
+                round(self.measured_frame_age_ms(), 1)
+                if self.measured_frame_age_ms() is not None else None),
+            "executed_command_records": len(self.executed_commands),
             "screen": info.as_dict(),
             "cursor": {"x": cursor[0], "y": cursor[1]},
             "action_count": self.action_count,
@@ -2813,7 +3477,7 @@ class BridgeState:
         if ConcurrentController is None or ConcurrentRuntime is None:
             return None
         if self.concurrent_controller is None:
-            mode = "full_takeover" if self.full_takeover else str(self.settings.get("audio_mode", "drive"))
+            mode = self.effective_mode()
             runtime = ConcurrentRuntime(
                 executor=self._concurrent_executor,
                 screen_source=self._concurrent_screen_source,
@@ -2836,15 +3500,13 @@ class BridgeState:
     def concurrent_start(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         self.require_scope(("view", "voice", "control", "full"))
         payload = payload or {}
-        if payload.get("mode"):
-            self.settings["audio_mode"] = str(payload["mode"])
+        # A start request carries no mode authority. Mode comes
+        # only from the local console settings and local arm, so a
+        # relay start cannot leave guide or dry run by itself.
         controller = self.concurrent_controller_or_none(start=False)
         if controller is None:
             raise RuntimeError("concurrent runtime unavailable")
-        if payload.get("mode"):
-            controller.set_mode(str(payload["mode"]))
-        elif self.full_takeover:
-            controller.set_mode("full_takeover")
+        controller.set_mode(self.effective_mode())
         state = controller.start()
         self.start_frame_pump()
         self.audit("concurrent_started", {"mode": controller.runtime.safety.mode})
@@ -2864,8 +3526,7 @@ class BridgeState:
         controller = self.concurrent_controller_or_none(start=True)
         if controller is None:
             raise RuntimeError("concurrent runtime unavailable")
-        if self.full_takeover:
-            controller.set_mode("full_takeover")
+        controller.set_mode(self.effective_mode())
         actions = payload.get("actions") if isinstance(payload.get("actions"), list) else None
         result = controller.submit_instruction(
             str(payload.get("text", "")),
@@ -2883,6 +3544,7 @@ class BridgeState:
         controller = self.concurrent_controller_or_none(start=True)
         if controller is None:
             raise RuntimeError("concurrent runtime unavailable")
+        controller.set_mode(self.effective_mode())
         action = payload.get("action") if isinstance(payload.get("action"), dict) else payload
         kwargs = {key: payload[key] for key in ("priority", "instruction_id", "expected_labels", "forbidden_labels", "correction", "verify_timeout_ms", "final") if key in payload}
         result = controller.propose_action(dict(action), **kwargs)
@@ -2908,9 +3570,16 @@ class BridgeState:
         payload = dict(action.payload or {})
         payload.pop("label", None)
         payload.pop("correction_attempt", None)
+        payload.pop("command_id", None)
+        payload.pop("idempotency_key", None)
+        payload.pop("frame_age_ms", None)
         nested = payload.pop("action", None)
         if isinstance(nested, dict):
-            return self.perform(dict(nested))
+            nested = dict(nested)
+            nested.pop("command_id", None)
+            nested.pop("idempotency_key", None)
+            nested.pop("frame_age_ms", None)
+            return self.perform(nested)
         if payload.get("type"):
             return self.perform(payload)
         kind = str(action.kind).lower().strip()
@@ -2943,14 +3612,32 @@ class BridgeState:
                 executor=self._published_executor,
                 observer=self._published_observer,
                 frame_age_limit_ms=float(self.settings.get("max_frame_age_ms", 750)),
+                frame_age_source=self._frame_age_source,
             )
+            if self.latest_frame_captured_monotonic_ms is not None:
+                self.published_controller.note_frame(
+                    captured_monotonic_ms=
+                    self.latest_frame_captured_monotonic_ms,
+                    sequence=self.latest_frame_sequence)
+        else:
+            self.published_controller.frame_age_source = \
+                self._frame_age_source
+            self.published_controller.frame_age_limit_ms = float(
+                self.settings.get("max_frame_age_ms", 750))
         return self.published_controller
 
     def _sync_published_arm(self, controller: Any) -> None:
         armed = self.refresh_armed()
-        if armed and not controller.armed:
-            controller.arm(scope=self.armed_scope, full_takeover=self.full_takeover, mode="guide" if self.armed_scope in ("view", "voice") else "drive")
-        elif not armed and controller.armed:
+        if armed:
+            mode = self.effective_mode()
+            if not controller.armed \
+                    or controller.armed_scope != self.armed_scope \
+                    or controller.full_takeover != self.full_takeover \
+                    or controller.mode != mode:
+                controller.arm(
+                    scope=self.armed_scope,
+                    full_takeover=self.full_takeover, mode=mode)
+        elif controller.armed:
             controller.disarm("Bridge session is not armed")
         controller.heartbeat("bridge", "armed" if armed else "disarmed")
         if self.visual_engine is not None:
@@ -3040,12 +3727,41 @@ class BridgeState:
             raise ValueError("controller action needs a name")
         if kind not in allowed:
             raise ValueError("controller action kind is not supported: " + kind)
-        action_payload = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
-        controller.schedule(name, kind, priority=str(payload.get("priority", "user")), payload=dict(action_payload), expect=str(payload["expect"]) if payload.get("expect") else None)
-        frame_age = float(payload.get("frame_age_ms", self.stream_stats.get("last_frame_age_ms", 0) or 0))
-        results: List[Dict[str, Any]] = []
+        action_payload = dict(payload.get("payload")) \
+            if isinstance(payload.get("payload"), dict) else {}
+        command_id = self._command_id(payload) or \
+            self._command_id(action_payload)
+        if command_id:
+            action_payload["idempotency_key"] = command_id
+        action_payload.pop("command_id", None)
+        action_payload.pop("frame_age_ms", None)
+        scheduled = controller.schedule(
+            name, kind, priority=str(payload.get("priority", "user")),
+            payload=action_payload,
+            expect=str(payload["expect"]) if payload.get("expect")
+            else None)
+        if getattr(scheduled, "duplicate", False):
+            record = dict(getattr(scheduled, "duplicate_record", {}))
+            results = [{
+                "ok": bool(record.get("ok", True)),
+                "action": name, "kind": kind, "duplicate": True,
+                "executed_record": record,
+            }]
+            self.audit("controller_action_duplicate",
+                       {"name": name[:120], "kind": kind})
+            return {"ok": results[0]["ok"], "duplicate": True,
+                    "results": results,
+                    "published_controller": self.published_state()}
+        if not scheduled.accepted:
+            results = [{"ok": False, "action": name, "kind": kind,
+                        "refused": "queue_full"}]
+            return {"ok": False, "results": results,
+                    "published_controller": self.published_state()}
+        # Caller supplied frame age is never sight evidence. The
+        # controller measures age from the capture path stamp.
+        results = []
         if payload.get("run", True):
-            results = controller.drain(frame_age_ms=frame_age)
+            results = controller.drain(frame_age_ms=0.0)
         self.audit("controller_action", {"name": name[:120], "kind": kind, "ran": bool(results)})
         ok = all(bool(item.get("ok", True)) for item in results) if results else True
         return {"ok": ok, "results": results, "published_controller": self.published_state()}
@@ -3121,7 +3837,7 @@ class BridgeState:
         if callable(capture_frame):
             frame = capture_frame()
             info = frame["info"]
-            return self.visual_engine.ingest(
+            packet = self.visual_engine.ingest(
                 info.origin_x, info.origin_y, info.width, info.height,
                 frame["pixels"],
                 rectangles=self._privacy_rectangles(info),
@@ -3137,8 +3853,15 @@ class BridgeState:
                 captured_epoch=float(frame["captured_epoch"]),
                 pixel_format=str(frame.get("pixel_format", "RGBA")),
             )
+            if packet is not None:
+                stamp_ns = packet.metadata().get(
+                    "captured_monotonic_ns")
+                if stamp_ns:
+                    self._note_frame_capture(float(stamp_ns) / 1000000.0)
+            return packet
+        capture_started_monotonic_ms = time.monotonic() * 1000.0
         info, rgba = self.backend.screenshot_rgba()
-        return self.visual_engine.ingest(
+        packet = self.visual_engine.ingest(
             info.origin_x, info.origin_y, info.width, info.height, rgba,
             rectangles=self._privacy_rectangles(info),
             context_width=int(self.settings.get("context_width", 960)),
@@ -3146,6 +3869,9 @@ class BridgeState:
             prefer_hardware=bool(self.settings.get("prefer_hardware_encoder", False)),
             force=force,
         )
+        if packet is not None:
+            self._note_frame_capture(capture_started_monotonic_ms)
+        return packet
 
     def visual_crop(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         self.require_scope(("view", "control", "full"))
@@ -3446,8 +4172,12 @@ class BridgeState:
                 metadata["age_ms"] = round(
                     (time.time() - float(metadata["captured_at_epoch"])) * 1000, 2)
                 self.stream_stats["last_frame_age_ms"] = metadata["age_ms"]
+                self._note_frame_capture(
+                    float(metadata.get("captured_monotonic_ms") or 0),
+                    sequence=int(metadata.get("sequence") or 0))
                 return self.frame_cache_image, metadata
         capture_started = time.time()
+        capture_started_monotonic_ms = time.monotonic() * 1000.0
         info, raw_rgba = self.backend.screenshot_rgba()
         capture_ms = round((time.time() - capture_started) * 1000, 2)
         rgba, redactions = self._redact_frame(info, raw_rgba)
@@ -3545,6 +4275,7 @@ class BridgeState:
             "capture_ms": capture_ms,
             "encode_ms": encode_ms,
             "captured_at_epoch": capture_started,
+            "captured_monotonic_ms": capture_started_monotonic_ms,
         }
         metadata["cache_hit"] = False
         metadata["cache_age_ms"] = 0
@@ -3560,6 +4291,8 @@ class BridgeState:
             self.stream_stats["last_frame_age_ms"] = round(
                 (time.time() - capture_started) * 1000, 2
             )
+        self._note_frame_capture(
+            capture_started_monotonic_ms, sequence=count)
         return png, metadata
 
     def latest_frame(self, since: int = 0) -> Tuple[bytes, Dict[str, Any]]:
@@ -3571,6 +4304,7 @@ class BridgeState:
             return self.latest_frame_png, metadata
 
     def start_frame_pump(self) -> Dict[str, Any]:
+        self.require_observation()
         with self.lock:
             if self.frame_pump_running:
                 return {"ok": True, "running": True, "fps": self.settings["frame_pump_fps"]}
@@ -3909,6 +4643,25 @@ class BridgeState:
                 self.disarm("user mouse takeover detected")
                 raise PermissionError("user mouse takeover detected; session disarmed")
 
+    def _sync_companion_cursor(self, action_type: str) -> None:
+        """Land the visible companion cursor on the real cursor.
+
+        Direct relay actions bypass the controller queue, so without
+        this the overlay arrow stayed wherever the queue last left
+        it, usually the top left corner, while the real mouse moved
+        elsewhere. The user must see Phoenix at the point of action.
+        """
+        try:
+            controller = self.published_controller_or_none()
+            if controller is None:
+                return
+            x, y = self.backend.cursor()
+            label = action_type.replace("_", " ").strip() or "action"
+            controller.cursor.set("working", int(x), int(y), label=label)
+            controller.cursor.set("done", label=label)
+        except Exception:
+            pass
+
     def _map_point(self, payload: Dict[str, Any], prefix: str = "") -> Tuple[int, int]:
         info = self.backend.screen_info()
         x_key = prefix + "x" if prefix else "x"
@@ -4023,6 +4776,132 @@ class BridgeState:
         }
 
     def perform(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Guarded direct action entry for every execution path.
+
+        Direct relay clicks, published controller actions, concurrent
+        proposals and agent actions all pass here. Guide and dry
+        run hold mutating work, precise work needs measured fresh
+        sight from the capture path, and a command id executes at
+        most once across retries and restarts.
+        """
+        if not isinstance(payload, dict):
+            raise ValueError("action must be a JSON object")
+        payload = dict(payload)
+        action_type = str(payload.get("type", "")).lower().strip()
+        aliases = {
+            "type_text": "type", "press_key": "key",
+            "hotkey": "key", "double_click": "click",
+        }
+        if action_type in aliases:
+            if action_type == "double_click":
+                payload.setdefault("count", 2)
+            action_type = aliases[action_type]
+            payload["type"] = action_type
+        command_id = self._command_id(payload)
+        fingerprint = self._command_fingerprint(payload)
+        payload.pop("frame_age_ms", None)
+        if command_id:
+            self._load_executed_commands()
+            with self.lock:
+                record = self.executed_commands.get(command_id)
+            if record is not None:
+                if record.get("fingerprint") != fingerprint:
+                    raise ValueError(
+                        "command id was already used for a "
+                        "different command")
+                return {
+                    "ok": bool(record.get("ok", True)),
+                    "duplicate": True,
+                    "action": record.get("action", action_type),
+                    "executed_record": dict(record),
+                    "action_count": self.action_count,
+                }
+        frame_required = {
+            "move", "click", "drag", "scroll", "type", "key",
+            "click_element", "hover", "mouse_down", "key_down",
+            "insert_text", "point", "draw", "overlay", "zoom",
+            "clipboard_set",
+        }
+        guide_allowed = {
+            "point", "draw", "clear_overlay", "overlay", "pixel",
+            "locate_template", "verify_target", "assert",
+            "wait_change", "wait", "mouse_up", "key_up",
+        }
+        known = frame_required | guide_allowed | {
+            "focus_window", "window", "clipboard_get",
+            "launch_app", "browser",
+        }
+        if action_type not in known:
+            raise ValueError("unsupported action type: " + action_type)
+        # Armed, takeover, guide and stale gates run before the
+        # command is claimed, so a refused command can still run
+        # once when it is properly armed with fresh sight.
+        self._require_armed()
+        mode = self.effective_mode()
+        browser_read = action_type == "browser" and str(
+            payload.get("action", "status")).lower() in (
+                "status", "elements", "text", "screenshot", "close")
+        if mode in ("guide", "dry_run") \
+                and action_type not in guide_allowed \
+                and not browser_read:
+            raise PermissionError(
+                "%s mode never executes %s actions"
+                % (mode, action_type))
+        measured_age = None
+        if action_type in frame_required:
+            measured_age = self._require_fresh_frame(action_type)
+        if command_id:
+            with self.lock:
+                record = self.executed_commands.get(command_id)
+                if record is not None:
+                    if record.get("fingerprint") != fingerprint:
+                        raise ValueError(
+                            "command id was already used for a "
+                            "different command")
+                    return {
+                        "ok": bool(record.get("ok", True)),
+                        "duplicate": True,
+                        "action": record.get("action", action_type),
+                        "executed_record": dict(record),
+                        "action_count": self.action_count,
+                    }
+                self._remember_executed_command(command_id, {
+                    "command_id": command_id,
+                    "fingerprint": fingerprint,
+                    "action": action_type,
+                    "status": "executing", "ok": None,
+                    "recorded_at": time.time(),
+                })
+        try:
+            result = self._perform_once(payload)
+        except Exception:
+            if command_id:
+                self._remember_executed_command(command_id, {
+                    "command_id": command_id,
+                    "fingerprint": fingerprint,
+                    "action": action_type,
+                    "status": "executed", "ok": False,
+                    "recorded_at": time.time(),
+                })
+            raise
+        if command_id:
+            self._remember_executed_command(command_id, {
+                "command_id": command_id,
+                "fingerprint": fingerprint,
+                "action": action_type,
+                "status": "executed",
+                "ok": bool(result.get("ok", True)),
+                "action_count": result.get("action_count"),
+                "recorded_at": time.time(),
+            })
+            result = {**result, "command_id": command_id,
+                      "duplicate": False}
+        if measured_age is not None:
+            result = {**result,
+                      "measured_frame_age_ms": round(measured_age, 1)}
+        return result
+
+    def _perform_once(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(payload, dict):
             raise ValueError("action must be a JSON object")
         action_type = str(payload.get("type", "")).lower().strip()
@@ -4301,6 +5180,7 @@ class BridgeState:
                 self.last_action_at = time.time()
                 self.audit("action", audit_details)
                 cursor = self.backend.cursor()
+                self._sync_companion_cursor(action_type)
                 return {
                     "ok": True,
                     "action": action_type,
@@ -4331,15 +5211,20 @@ class BridgeState:
                 audit_details.update({"x": x, "y": y, "delta": delta})
             elif action_type == "browser":
                 browser_action = str(payload.get("action", "status"))
-                browser_payload = payload.get("payload", {})
-                if not isinstance(browser_payload, dict):
+                browser_payload = dict(payload.get("payload", {})) \
+                    if isinstance(payload.get("payload", {}), dict) \
+                    else None
+                if browser_payload is None:
                     raise ValueError("browser payload must be an object")
+                browser_payload.pop("command_id", None)
+                browser_payload.pop("idempotency_key", None)
                 result = self.browser(browser_action, browser_payload)
                 audit_details.update({"browser_action": browser_action})
                 self.action_count += 1
                 self.last_action_at = time.time()
                 self.audit("action", audit_details)
                 cursor = self.backend.cursor()
+                self._sync_companion_cursor(action_type)
                 return {
                     "ok": True,
                     "action": action_type,
@@ -4374,6 +5259,7 @@ class BridgeState:
                 (time.time() - action_started) * 1000, 2
             )
             self.audit("action", audit_details)
+            self._sync_companion_cursor(action_type)
             return {
                 "ok": True,
                 "action": audit_details,
@@ -4572,6 +5458,7 @@ class BridgeState:
 
 
 _QUIET_HTTP_PATHS = ("/frame", "/audio_tokens", "/state", "/stream",
+                     "/transcript_events",
                      "/health", "/microphone_state", "/microphone/browser",
                      "/microphone/browser_state", "/microphone/transcript")
 
@@ -4840,6 +5727,12 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                                           "session": session.state()})
                 elif parsed.path == "/microphone_state":
                     self._send_json(200, state.microphone_state())
+                elif parsed.path == "/transcript_events":
+                    query = urllib.parse.parse_qs(parsed.query)
+                    after = query.get("after", [None])[0]
+                    self._send_json(200, state.transcript_events_after(
+                        after=int(after) if after is not None else None,
+                        limit=int(query.get("limit", ["50"])[0])))
                 elif parsed.path == "/visual_state":
                     state.require_observation()
                     self._send_json(200, state.visual_state())
@@ -5046,6 +5939,8 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                     result = state.browser_microphone_state(payload)
                 elif parsed.path == "/microphone/transcript":
                     result = state.browser_transcript(payload)
+                elif parsed.path == "/transcript_ack":
+                    result = state.transcript_ack(payload)
                 elif parsed.path == "/microphone/start":
                     result = state.microphone_start(payload)
                 elif parsed.path == "/microphone/stop":

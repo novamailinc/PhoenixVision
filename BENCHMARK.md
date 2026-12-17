@@ -1,3 +1,21 @@
+### Latest measured results, version 5.0.7
+
+Safety, control, transcript and frame proof on the Linux VM with an installed DEB. Proof files [PROOF_5_0_7.json](PROOF_5_0_7.json) and [PROOF_5_0_7_TRANSCRIPT.json](PROOF_5_0_7_TRANSCRIPT.json). Release notes [RELEASE_NOTES_5_0_7.md](RELEASE_NOTES_5_0_7.md).
+
+| Area | Measured result | Proof detail |
+| --- | ---: | --- |
+| Relay arm authority | Relay arm and relay settings refused 400 | Arm and mode stay local. Relay disarm returned 200 with armed false |
+| Guide hold | Relay click refused 403 in guide mode | Guide and dry run hold every mutating path |
+| Measured fresh sight | Stale click refused at 1296.2 milliseconds | Limit 750.0 milliseconds. Caller supplied age creates no sight evidence |
+| Duplicate command | Replay returned executed record, no extra click | Target clicks stayed 2 after the second distinct command and its replay |
+| Mouse move | 15.65 milliseconds to target centre 250, 202 | Companion cursor on target, click and keyboard verified in the target window |
+| Transcript queue | 4 saved, 2 waiting relay, 4 handed to decision | Partial and final order kept across restart, acknowledgement in event order |
+| Frame stream | Worker frame age 8 milliseconds, perception age 27 milliseconds | 12 relay frames, sequences 1 to 12, zero worker rejections |
+| Console preview | Continuous 69 frames, frame age label 229.32 milliseconds | Throttled VM capture and encode included. Encode mean 309.808 milliseconds in the sampled stream |
+| Targeted tests | 43 Python tests OK plus worker node PASS | Relay agent, relay worker and controller. Full suite runs in Actions on Windows and Linux |
+
+Physical PC microphone, physical PC control and Photoshop remain unproven until Zenas runs the approved build on his PC. Executor speed is not integrated decision speed. The live decision benchmark measured observation to decision at 7576.285 milliseconds mean through tool delivery, about 6.51 complete successful cycles a minute before batching gains, while capture, transport and execution stayed in milliseconds.
+
 ### Latest measured results, version 4.8.0
 
 Linux completion pass before PC qualification. Proof files [PROOF_4_8_0.json](PROOF_4_8_0.json), [PROOF_LIVE_CLAUDE_100.json](PROOF_LIVE_CLAUDE_100.json), [PROOF_PRODUCTION.json](PROOF_PRODUCTION.json) and [PROOF_REAL_APPS.json](PROOF_REAL_APPS.json). Release notes [RELEASE_NOTES_4_8_0.md](RELEASE_NOTES_4_8_0.md). PC install kit [PC_INSTALL_KIT.md](PC_INSTALL_KIT.md).

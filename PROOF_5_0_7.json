@@ -1,0 +1,108 @@
+{
+  "version": "5.0.7",
+  "environment": "Linux VM, installed DEB, Xvfb desktop, relay agent path with worker shaped requests, local arm only",
+  "frame_stream": {
+    "installed_console_preview": "continuous, 69 frames, 960 by 540 preview, disarmed",
+    "console_frame_age_ms": 229.32,
+    "preview_distinct_colors": 3351,
+    "stream_first_ages_ms": [
+      622.5,
+      309.56,
+      313.41,
+      396.39,
+      512.64,
+      236.43
+    ],
+    "stream_first_age_mean_ms": 398.488,
+    "stream_second_ages_ms": [
+      678.18,
+      323.4,
+      501.28,
+      524.73,
+      526.55,
+      317.4
+    ],
+    "stream_second_age_mean_ms": 478.59,
+    "capture_ms_mean": 66.818,
+    "encode_ms_mean": 309.808,
+    "relay_agent_frames_sent": 12,
+    "relay_agent_sequences": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "worker_frame_count": 12,
+    "worker_frame_age_ms": 8,
+    "worker_perception_age_ms": 27,
+    "worker_rejections": {
+      "frame_stale": 0,
+      "frame_future": 0,
+      "frame_sequence": 0,
+      "frame_invalid": 0,
+      "audio_stale": 0,
+      "audio_future": 0,
+      "audio_sequence": 0,
+      "audio_invalid": 0
+    },
+    "note": "Frame stream section ran on the installed package labelled 5.0.6 before the 5.0.7 safety rebuild. Console preview age includes throttled VM capture and encode. Worker relay age is measured at the worker."
+  },
+  "transcript": {
+    "queue_saved": 4,
+    "waiting_relay": 2,
+    "handed_to_decision": 4,
+    "order": [
+      "partial",
+      "final",
+      "partial",
+      "final"
+    ],
+    "final_text": "Phoenix open the browser please",
+    "restart_persistence": "saved 4, waiting relay 2, handed to decision 4, disarmed, version 5.0.7",
+    "worker_test": "PASS worker transcript queue persistence dedupe ack events",
+    "screenshot": "proof_transcript_5_0_7.png",
+    "detail_file": "PROOF_5_0_7_TRANSCRIPT.json"
+  },
+  "control_and_safety": {
+    "starts_disarmed": true,
+    "disarmed_move": "refused 403",
+    "relay_arm": "refused 400 route is not allowed",
+    "relay_settings": "refused 400 route is not allowed",
+    "guide_relay_click": "refused 403 guide mode never executes click actions",
+    "local_full_access": "armed true, scope full, effective mode full takeover",
+    "stale_frame_click": "refused 403, measured frame age 1296.2 milliseconds exceeds 750.0 milliseconds",
+    "fresh_frame": "fetched ok",
+    "mouse_move_elapsed_ms": 15.65,
+    "mouse_move_target": {
+      "x": 250,
+      "y": 202
+    },
+    "click_target_clicks": 1,
+    "duplicate_replay": "duplicate true, executed record returned, target clicks stayed 2 after the second distinct command and its replay",
+    "keyboard": "tab to entry, type and correct to phoenix, tab and space pressed second button once",
+    "emergency_stop": "disarmed true",
+    "post_emergency_move": "refused 403",
+    "relay_disarm": "status 200, armed false, scope none",
+    "final_action_count": 9,
+    "screenshots": [
+      "proof_control_5_0_7_cursor.png",
+      "proof_control_5_0_7_after.png"
+    ],
+    "installed_smoke": "PASS installed smoke version 5.0.7",
+    "cursor_overlay": "running true, frames 202, windows 1 in final smoke state"
+  },
+  "tests": {
+    "targeted_python": "43 tests OK, relay agent plus relay worker plus controller",
+    "worker_node": "PASS worker transcript queue persistence dedupe ack events",
+    "full_suite_note": "Actions runs the full suite on Windows and Linux before release assets publish."
+  },
+  "limits": "Physical PC microphone, physical PC control and Photoshop remain unproven until Zenas runs the approved build on his PC. Executor speed is not integrated decision speed. Tool mediated observation to decision was measured at 7576.285 milliseconds mean in the live decision benchmark, about 6.51 complete successful cycles a minute before batching gains."
+}

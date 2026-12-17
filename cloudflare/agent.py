@@ -9,6 +9,7 @@ blocking control or accumulating obsolete sight.
 
 import argparse
 import asyncio
+import hashlib
 import base64
 import itertools
 import json
@@ -37,6 +38,7 @@ GET_ENGINE_ROUTES = (
     "/agent/state",
     "/agent/outbound",
     "/microphone_state",
+    "/transcript_events",
     "/visual_state",
     "/concurrent_state",
     "/controller_state",
@@ -45,8 +47,10 @@ GET_ENGINE_ROUTES = (
     "/frame",
 )
 
+# Arm and settings stay local. The relay can disarm and stop, and
+# it can act only inside a session Zenas armed on the computer in
+# a mode Zenas chose there.
 POST_ENGINE_ROUTES = (
-    "/arm",
     "/disarm",
     "/stop",
     "/action",
@@ -56,7 +60,6 @@ POST_ENGINE_ROUTES = (
     "/privacy",
     "/overlay",
     "/wait_change",
-    "/settings",
     "/browser",
     "/assert",
     "/verify_target",
@@ -83,6 +86,7 @@ POST_ENGINE_ROUTES = (
     "/controller/relay_health",
     "/agent/message",
     "/agent/observation",
+    "/transcript_ack",
     "/clear_overlay",
 )
 
@@ -180,6 +184,8 @@ class RelayCounters:
         "frame_dropped_obsolete", "frame_send_stalls",
         "audio_captured", "audio_sent", "audio_rejected_local",
         "audio_dropped_obsolete", "audio_send_stalls",
+        "transcript_captured", "transcript_sent", "transcript_acked",
+        "transcript_rejected_local",
         "control_sent", "control_send_stalls", "reconnects",
     )
 
@@ -193,27 +199,50 @@ class RelayCounters:
         return dict(self.values)
 
 
-class RelaySender:
-    """Priority websocket sender with latest only frame replacement.
+class _SenderQueueView:
+    """Join and size view over the sender pending work."""
 
-    Priority zero is control, one is audio and two is frame. A queued
-    frame or audio batch is replaced by a newer batch of the same kind,
-    never accumulated. The worker owns the socket send, so producers do
-    not wait behind a slow frame. A send timeout raises and the outer
-    connection loop reconnects cleanly.
+    def __init__(self, sender):
+        self._sender = sender
+
+    def qsize(self):
+        return self._sender._pending_count()
+
+    async def join(self):
+        await self._sender._idle.wait()
+
+
+class RelaySender:
+    """Priority websocket sender with latest only stream replacement.
+
+    Priority zero is control, one is audio and two is frame. Each
+    stream kind owns exactly one pending slot, so a newer frame or
+    audio batch replaces the pending one in place and obsolete work
+    never accumulates behind a stalled send. The earlier priority
+    queue kept every replaced frame as an inactive entry, filled up
+    during a stall, and then dropped the newest frame itself, so the
+    relay served one stale frame and nothing fresher. Control work
+    stays first in first out and bounded. The worker owns the socket
+    send, so producers do not wait behind a slow frame. A send
+    timeout raises and the outer connection loop reconnects cleanly.
     """
 
     CONTROL = 0
     AUDIO = 1
     FRAME = 2
+    MAX_PENDING_CONTROL = 64
 
     def __init__(self, websocket, counters=None, send_timeout=2.0):
         self.websocket = websocket
         self.counters = counters or RelayCounters()
         self.send_timeout = float(send_timeout)
-        self.queue = asyncio.PriorityQueue(maxsize=64)
-        self.queued_streams = {}
-        self.order = itertools.count()
+        self.queue = _SenderQueueView(self)
+        self._control = []
+        self._slots = {}
+        self._wake = asyncio.Event()
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._inflight = False
         self.worker_task = None
         self.closed = False
 
@@ -223,29 +252,28 @@ class RelaySender:
 
     async def close(self):
         self.closed = True
+        self._wake.set()
         if self.worker_task is not None:
             self.worker_task.cancel()
             await asyncio.gather(self.worker_task, return_exceptions=True)
             self.worker_task = None
 
+    def _pending_count(self):
+        return len(self._control) + len(self._slots)
+
     def _enqueue(self, priority, payload, stream_kind=None):
         if self.closed:
             raise RuntimeError("relay sender is closed")
-        item = [priority, next(self.order), payload, stream_kind, True]
         if stream_kind:
-            previous = self.queued_streams.get(stream_kind)
-            if previous is not None and previous[4]:
-                previous[4] = False
+            if stream_kind in self._slots:
                 self.counters.add(stream_kind + "_dropped_obsolete")
-            self.queued_streams[stream_kind] = item
-        try:
-            self.queue.put_nowait(item)
-        except asyncio.QueueFull:
-            if stream_kind:
-                item[4] = False
-                self.counters.add(stream_kind + "_dropped_obsolete")
-                return False
-            raise RuntimeError("relay control queue is full")
+            self._slots[stream_kind] = (priority, payload, stream_kind)
+        else:
+            if len(self._control) >= self.MAX_PENDING_CONTROL:
+                raise RuntimeError("relay control queue is full")
+            self._control.append((priority, payload, None))
+        self._idle.clear()
+        self._wake.set()
         return True
 
     async def send_json(self, payload, priority=None, stream_kind=None):
@@ -265,17 +293,34 @@ class RelaySender:
             payload["relay_stats"] = self.counters.snapshot()
         return self._enqueue(priority, payload, stream_kind)
 
+    def _pop_next(self):
+        candidates = []
+        if self._control:
+            candidates.append(self._control[0])
+        candidates.extend(self._slots.values())
+        if not candidates:
+            return None
+        chosen = min(candidates, key=lambda item: item[0])
+        if chosen[2] is None:
+            self._control.pop(0)
+        else:
+            del self._slots[chosen[2]]
+        return chosen
+
     async def _worker(self):
         while True:
-            _priority, _order, payload, stream_kind, active = \
-                await self.queue.get()
+            item = self._pop_next()
+            if item is None:
+                if not self._inflight:
+                    self._idle.set()
+                self._wake.clear()
+                await self._wake.wait()
+                if self.closed and self._pending_count() == 0:
+                    return
+                continue
+            _priority, payload, stream_kind = item
+            self._inflight = True
             try:
-                if not active:
-                    continue
-                if stream_kind:
-                    queued = self.queued_streams.get(stream_kind)
-                    if queued is not None and queued[1] == _order:
-                        self.queued_streams.pop(stream_kind, None)
                 text = json.dumps(payload, separators=(",", ":"))
                 try:
                     await asyncio.wait_for(
@@ -293,8 +338,9 @@ class RelaySender:
                 else:
                     self.counters.add("control_sent")
             finally:
-                self.queue.task_done()
-
+                self._inflight = False
+                if self._pending_count() == 0:
+                    self._idle.set()
 
 def http_request(url, method="GET", data=None, headers=None, timeout=25):
     """Blocking call. Callers always run this through asyncio.to_thread."""
@@ -452,6 +498,8 @@ async def audio_loop(sender, engine_base, engine_headers, sequence,
                     "browser_microphone": payload.get(
                         "browser_microphone"),
                     "transcript": transcript,
+                    "transcript_events":
+                        payload.get("transcript_events") or [],
                     "source": payload.get("source"),
                     "acoustic_features_are_speech_tokens": False,
                     "captured_at_ms": captured_at_ms,
@@ -472,8 +520,124 @@ async def audio_loop(sender, engine_base, engine_headers, sequence,
             await asyncio.sleep(0.25)
 
 
+async def transcript_loop(sender, engine_base, engine_headers,
+                          counters=None, request_timeout=3.0,
+                          poll_seconds=0.2, resend_seconds=10.0):
+    """Relay queued partial and final transcript events in order.
+
+    The engine queue is persistent and returns only events past its
+    acknowledgement cursor. Each event goes as its own control
+    priority message, never as a replaceable stream batch, so a newer
+    partial can never erase an unsent final. The worker stores the
+    event and acknowledges it back, and only then does the agent
+    advance the engine cursor. An unacknowledged event is resent
+    after a bounded wait and the worker deduplicates by event id.
+    """
+    counters = counters or sender.counters
+    attempt = 0
+    sent_at = {}
+    url = engine_base + "/transcript_events?limit=50"
+    while True:
+        try:
+            status, body, _content_type = await asyncio.wait_for(
+                asyncio.to_thread(
+                    http_request, url, "GET", None, engine_headers,
+                    request_timeout),
+                timeout=request_timeout + 0.5)
+            if status != 200:
+                counters.add("transcript_rejected_local")
+                raise ValueError("local transcript response was rejected")
+            payload = json.loads(body)
+            events = payload.get("events") if isinstance(payload, dict) \
+                else None
+            if not isinstance(events, list):
+                counters.add("transcript_rejected_local")
+                raise ValueError("transcript payload is invalid")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            await asyncio.sleep(backoff_delay(attempt, cap=15))
+            attempt += 1
+            continue
+        attempt = 0
+        now = time.monotonic()
+        live_ids = set()
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            event_id = str(event.get("event_id", ""))
+            if not event_id or event.get("kind") not in ("partial", "final"):
+                continue
+            live_ids.add(event_id)
+            if event_id in sent_at and \
+                    now - sent_at[event_id] < resend_seconds:
+                continue
+            counters.add("transcript_captured")
+            accepted = await sender.send_json(
+                {
+                    "type": "transcript_event",
+                    "event": event,
+                    "captured_at_ms": int(time.time() * 1000),
+                },
+                priority=RelaySender.CONTROL)
+            if accepted is not False:
+                sent_at[event_id] = now
+                counters.add("transcript_sent")
+        sent_at = {key: value for key, value in sent_at.items()
+                   if key in live_ids}
+        await asyncio.sleep(poll_seconds)
+
+
+async def handle_transcript_ack(message, engine_base, engine_headers,
+                                counters=None):
+    """Advance the engine cursor after the worker stored an event."""
+    sequence = message.get("sequence")
+    event_id = message.get("event_id")
+    if isinstance(sequence, bool) or not isinstance(sequence, int) \
+            or sequence < 0:
+        return False
+    if not isinstance(event_id, str) or not event_id.strip() \
+            or len(event_id) > 120:
+        return False
+    data = json.dumps({
+        "sequence": sequence,
+        "event_id": event_id.strip(),
+        "relay_sequence": message.get("relay_sequence"),
+    }).encode("utf-8")
+    headers = dict(engine_headers)
+    headers["Content-Type"] = "application/json"
+    status, _body, _content_type = await asyncio.wait_for(
+        asyncio.to_thread(
+            http_request, engine_base + "/transcript_ack", "POST", data,
+            headers, 3),
+        timeout=3.5)
+    if status == 200 and counters is not None:
+        counters.add("transcript_acked")
+    return status == 200
+
+
+# Executed relay command records, bounded. A replayed request id
+# returns the stored acknowledgement and never executes twice.
+# The engine also keeps its own persistent command record for
+# action commands, so protection survives an agent restart there.
+_EXECUTED_REQUESTS = {}
+_EXECUTED_REQUEST_ORDER = []
+
+
+def _remember_request(request_id, record):
+    if request_id not in _EXECUTED_REQUESTS:
+        _EXECUTED_REQUEST_ORDER.append(request_id)
+        while len(_EXECUTED_REQUEST_ORDER) > 512:
+            oldest = _EXECUTED_REQUEST_ORDER.pop(0)
+            if oldest != request_id:
+                _EXECUTED_REQUESTS.pop(oldest, None)
+    _EXECUTED_REQUESTS[request_id] = record
+
+
 async def handle_request(sender, local_base, message, semaphore):
     request_id = message.get("id")
+    claim_id = ""
+    fingerprint = ""
     try:
         method = message.get("method")
         path = validate_route(method, message.get("path"))
@@ -492,6 +656,48 @@ async def handle_request(sender, local_base, message, semaphore):
         main_type = str(content_type).split(";")[0].strip().lower()
         if method == "POST" and main_type != "application/json":
             raise ValueError("content type is not allowed")
+        if method == "POST" and isinstance(request_id, str) \
+                and request_id:
+            claim_id = request_id
+            fingerprint = hashlib.sha256(
+                (method + "\n" + path + "\n").encode("utf-8")
+                + (data or b"")).hexdigest()
+            record = _EXECUTED_REQUESTS.get(claim_id)
+            if record is not None:
+                if record.get("fingerprint") != fingerprint:
+                    await sender.send_json(
+                        {
+                            "id": request_id,
+                            "status": 409,
+                            "body": json.dumps({
+                                "ok": False,
+                                "error": "command id was already used "
+                                         "for a different command",
+                                "duplicate": True}),
+                            "content_type": "application/json",
+                        },
+                        priority=RelaySender.CONTROL)
+                    return
+                if record.get("response") is None:
+                    await sender.send_json(
+                        {
+                            "id": request_id,
+                            "status": 409,
+                            "body": json.dumps({
+                                "ok": False,
+                                "error": "duplicate command is "
+                                         "already in progress",
+                                "duplicate": True}),
+                            "content_type": "application/json",
+                        },
+                        priority=RelaySender.CONTROL)
+                    return
+                await sender.send_json(
+                    dict(record["response"]),
+                    priority=RelaySender.CONTROL)
+                return
+            _remember_request(claim_id, {
+                "fingerprint": fingerprint, "response": None})
         headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
         async with semaphore:
             if method == "POST":
@@ -513,10 +719,13 @@ async def handle_request(sender, local_base, message, semaphore):
                         http_request, local_base + path, method, data,
                         headers, 10),
                     timeout=10.5)
+        payload = response_payload(
+            request_id, status, response_body, response_type)
+        if claim_id:
+            _remember_request(claim_id, {
+                "fingerprint": fingerprint, "response": payload})
         await sender.send_json(
-            response_payload(request_id, status, response_body,
-                             response_type),
-            priority=RelaySender.CONTROL)
+            payload, priority=RelaySender.CONTROL)
     except ValueError as error:
         await sender.send_json(
             {
@@ -527,14 +736,19 @@ async def handle_request(sender, local_base, message, semaphore):
             }
         )
     except Exception as error:
-        await sender.send_json(
-            {
-                "id": request_id,
-                "status": 502,
-                "body": json.dumps({"ok": False, "error": str(error)}),
-                "content_type": "application/json",
-            }
-        )
+        payload = {
+            "id": request_id,
+            "status": 502,
+            "body": json.dumps({"ok": False, "error": str(error)}),
+            "content_type": "application/json",
+        }
+        if claim_id:
+            # Outcome is uncertain after a transport failure, so
+            # the claim stays executed. A replay gets this record
+            # instead of running the command a second time.
+            _remember_request(claim_id, {
+                "fingerprint": fingerprint, "response": payload})
+        await sender.send_json(payload)
 
 
 async def serve_connection(websocket, local_base, engine_base,
@@ -550,10 +764,19 @@ async def serve_connection(websocket, local_base, engine_base,
         asyncio.create_task(audio_loop(
             sender, engine_base, engine_headers, itertools.count(1),
             counters)),
+        asyncio.create_task(transcript_loop(
+            sender, engine_base, engine_headers, counters)),
     }
     if sender.worker_task is not None:
         background.add(sender.worker_task)
     pending = set()
+    ack_lock = asyncio.Lock()
+
+    async def ack_in_order(message):
+        async with ack_lock:
+            await handle_transcript_ack(
+                message, engine_base, engine_headers, counters)
+
     receive_task = asyncio.create_task(websocket.recv())
     try:
         while True:
@@ -582,7 +805,13 @@ async def serve_connection(websocket, local_base, engine_base,
                 message = json.loads(raw)
             except (TypeError, ValueError):
                 continue
-            if not isinstance(message, dict) or not message.get("id"):
+            if not isinstance(message, dict):
+                continue
+            if message.get("type") == "transcript_ack":
+                task = asyncio.create_task(ack_in_order(message))
+                pending.add(task)
+                continue
+            if not message.get("id"):
                 continue
             if len(pending) >= MAX_PENDING_REQUESTS:
                 await sender.send_json(

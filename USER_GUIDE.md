@@ -44,8 +44,10 @@ Privacy and safety
 1. The bridge listens on the computer itself by default.
 2. Privacy zones and blocked windows are painted out before frames leave the computer.
 3. Sensitive work needs explicit approval outside full takeover.
-4. Sight that is too old cannot drive a precise click or typing action.
+4. Sight that is too old cannot drive a precise click or typing action. A claimed frame age never counts. Only measured capture time counts.
 5. Stop and cancel always win over queued work.
+6. Only the local window can arm control or change mode. The relay can stop control, but it can never arm itself or leave guide or dry run.
+7. A repeated command with the same command id returns its executed record and never runs twice.
 
 Developer diagnostics
 
