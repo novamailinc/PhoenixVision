@@ -119,6 +119,8 @@ class LinuxEnvironmentTests(unittest.TestCase):
             self.assertEqual(session["HOME"], str(env.home))
 
     def test_sandbox_argv_namespaces_clearenv_narrow_binds(self):
+        if not iso.sandbox_available()["netns"]:
+            self.skipTest("network namespace unavailable on this host")
         with tempfile.TemporaryDirectory() as tmp:
             shared = Path(tmp) / "shared"
             shared.mkdir()

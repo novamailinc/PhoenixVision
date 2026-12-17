@@ -374,7 +374,7 @@ def sandbox_available() -> Dict[str, Any]:
     return {"bwrap": bwrap, "unshare": unshare,
             "netns": deny_mode is not None,
             "pidns": allow_mode is not None,
-            "available": bool(bwrap) and allow_mode is not None}
+            "available": bool(bwrap) and allow_mode is not None and deny_mode is not None}
 
 
 def _safe_lang() -> str:
