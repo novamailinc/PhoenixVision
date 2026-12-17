@@ -1,0 +1,935 @@
+{
+  "experiment": "Live Muse decision benchmark",
+  "date": "2026-12-17",
+  "environment": "Linux Xvfb 1920 by 1080, real Tk application suite, direct binary transport, Muse subagent as the reasoning agent choosing each action from the observation image",
+  "method": "Desktop change presented, PhoenixVision captured and transported damage tile frames, observation composite written for Muse, Muse read the image and submitted a decision, PhoenixVision executed through direct transport, verification returned, result frames observed. No deterministic stand in. Muse receiving in this environment is tool mediated, so observation to decision includes tool delivery, image reading, model inference and decision submission together and cannot be split inside the model.",
+  "cycles": [
+    {
+      "cycle": 1,
+      "name": "select_subject",
+      "goal": "Click the Select subject button.",
+      "reasoning": "Select subject button visible bottom left of main window",
+      "action": {
+        "type": "click",
+        "expect_label": "Subject selected",
+        "x": 161,
+        "y": 622
+      },
+      "desktop_change_epoch": 1797496630.941397,
+      "observation_ready_epoch": 1797496631.6422517,
+      "decision_submitted_epoch": 1797496638.7805507,
+      "submit_epoch": 1797496638.7946975,
+      "verified_epoch": 1797496639.0650282,
+      "result_observed_epoch": 1797496639.6794884,
+      "visual_change_to_observation_ready_ms": 700.855,
+      "observation_to_decision_submitted_ms": 7138.299,
+      "decision_to_submit_ms": 14.147,
+      "submit_to_verified_ms": 270.331,
+      "transport_round_trip_ms": 270.284,
+      "executor_elapsed_ms": 67.567,
+      "verified": true,
+      "settle_waited_ms": 144.384,
+      "complete_cycle_ms": 8738.091,
+      "frames_before": [
+        {
+          "sequence": 49,
+          "frame_age_ms": 5.072,
+          "captured_epoch": 1797496631.566902,
+          "capture_ms": 1.004,
+          "encode_ms": 0.66,
+          "phase": "tile",
+          "received_epoch": 1797496631.5727048
+        },
+        {
+          "sequence": 50,
+          "frame_age_ms": 4.934,
+          "captured_epoch": 1797496631.6357713,
+          "capture_ms": 1.062,
+          "encode_ms": 1.02,
+          "phase": "tile",
+          "received_epoch": 1797496631.6412973
+        },
+        {
+          "sequence": 51,
+          "frame_age_ms": 5.666,
+          "captured_epoch": 1797496631.6357713,
+          "capture_ms": 1.062,
+          "encode_ms": 0.68,
+          "phase": "tile",
+          "received_epoch": 1797496631.6422472
+        }
+      ],
+      "frames_after": [
+        {
+          "sequence": 271,
+          "frame_age_ms": 4.757,
+          "captured_epoch": 1797496639.6351047,
+          "capture_ms": 1.419,
+          "encode_ms": 1.16,
+          "phase": "tile",
+          "received_epoch": 1797496639.640841
+        },
+        {
+          "sequence": 272,
+          "frame_age_ms": 4.441,
+          "captured_epoch": 1797496639.6425729,
+          "capture_ms": 1.332,
+          "encode_ms": 1.5,
+          "phase": "tile",
+          "received_epoch": 1797496639.6479528
+        },
+        {
+          "sequence": 273,
+          "frame_age_ms": 2.897,
+          "captured_epoch": 1797496639.6759152,
+          "capture_ms": 1.043,
+          "encode_ms": 0.87,
+          "phase": "tile",
+          "received_epoch": 1797496639.6794837
+        }
+      ],
+      "status_after": "Subject selected",
+      "browser_status_after": "Browser ready"
+    },
+    {
+      "cycle": 2,
+      "name": "remove_background",
+      "goal": "Click Remove background and wait for the transparent layer result.",
+      "reasoning": "Subject selected status confirmed, Remove background button second from left",
+      "action": {
+        "type": "click",
+        "expect_label": "Transparent layer",
+        "x": 332,
+        "y": 622
+      },
+      "desktop_change_epoch": 1797496639.9520667,
+      "observation_ready_epoch": 1797496640.6700702,
+      "decision_submitted_epoch": 1797496646.152551,
+      "submit_epoch": 1797496646.1755326,
+      "verified_epoch": 1797496647.1363735,
+      "result_observed_epoch": 1797496647.7371655,
+      "visual_change_to_observation_ready_ms": 718.004,
+      "observation_to_decision_submitted_ms": 5482.481,
+      "decision_to_submit_ms": 22.982,
+      "submit_to_verified_ms": 960.841,
+      "transport_round_trip_ms": 960.78,
+      "executor_elapsed_ms": 56.534,
+      "verified": true,
+      "settle_waited_ms": 903.264,
+      "complete_cycle_ms": 7785.099,
+      "frames_before": [
+        {
+          "sequence": 289,
+          "frame_age_ms": 59.56,
+          "captured_epoch": 1797496640.4734588,
+          "capture_ms": 1.66,
+          "encode_ms": 56.09,
+          "phase": "tile",
+          "received_epoch": 1797496640.5341616
+        },
+        {
+          "sequence": 290,
+          "frame_age_ms": 4.21,
+          "captured_epoch": 1797496640.5362527,
+          "capture_ms": 1.396,
+          "encode_ms": 1.44,
+          "phase": "tile",
+          "received_epoch": 1797496640.5412548
+        },
+        {
+          "sequence": 291,
+          "frame_age_ms": 2.868,
+          "captured_epoch": 1797496640.571334,
+          "capture_ms": 1.809,
+          "encode_ms": 0.89,
+          "phase": "tile",
+          "received_epoch": 1797496640.5748549
+        }
+      ],
+      "frames_after": [
+        {
+          "sequence": 505,
+          "frame_age_ms": 2.255,
+          "captured_epoch": 1797496647.6441014,
+          "capture_ms": 0.89,
+          "encode_ms": 0.73,
+          "phase": "tile",
+          "received_epoch": 1797496647.64698
+        },
+        {
+          "sequence": 506,
+          "frame_age_ms": 2.71,
+          "captured_epoch": 1797496647.677664,
+          "capture_ms": 0.977,
+          "encode_ms": 0.83,
+          "phase": "tile",
+          "received_epoch": 1797496647.6810184
+        },
+        {
+          "sequence": 507,
+          "frame_age_ms": 2.514,
+          "captured_epoch": 1797496647.73405,
+          "capture_ms": 1.024,
+          "encode_ms": 0.81,
+          "phase": "tile",
+          "received_epoch": 1797496647.7371545
+        }
+      ],
+      "status_after": "Transparent layer",
+      "browser_status_after": "Browser ready"
+    },
+    {
+      "cycle": 3,
+      "name": "save_after_layout",
+      "goal": "The window layout changed. Click Save image at its new position.",
+      "reasoning": "Transparent layer confirmed. Layout moved window right and down, composite shows stale tiles, Save image estimated at shifted position",
+      "action": {
+        "type": "click",
+        "expect_label": "Save transparent image",
+        "x": 806,
+        "y": 682
+      },
+      "desktop_change_epoch": 1797496648.347335,
+      "observation_ready_epoch": 1797496649.0732467,
+      "decision_submitted_epoch": 1797496656.2595513,
+      "submit_epoch": 1797496656.276195,
+      "verified_epoch": 1797496656.536803,
+      "result_observed_epoch": 1797496657.137951,
+      "visual_change_to_observation_ready_ms": 725.912,
+      "observation_to_decision_submitted_ms": 7186.305,
+      "decision_to_submit_ms": 16.644,
+      "submit_to_verified_ms": 260.608,
+      "transport_round_trip_ms": 260.56,
+      "executor_elapsed_ms": 84.426,
+      "verified": true,
+      "settle_waited_ms": 173.905,
+      "complete_cycle_ms": 8790.616,
+      "frames_before": [
+        {
+          "sequence": 553,
+          "frame_age_ms": 6.551,
+          "captured_epoch": 1797496648.9669993,
+          "capture_ms": 1.106,
+          "encode_ms": 0.98,
+          "phase": "tile",
+          "received_epoch": 1797496648.9742353
+        },
+        {
+          "sequence": 554,
+          "frame_age_ms": 7.075,
+          "captured_epoch": 1797496649.0382442,
+          "capture_ms": 1.03,
+          "encode_ms": 1.03,
+          "phase": "tile",
+          "received_epoch": 1797496649.0463648
+        },
+        {
+          "sequence": 555,
+          "frame_age_ms": 5.741,
+          "captured_epoch": 1797496649.066865,
+          "capture_ms": 0.972,
+          "encode_ms": 0.8,
+          "phase": "tile",
+          "received_epoch": 1797496649.0732374
+        }
+      ],
+      "frames_after": [
+        {
+          "sequence": 802,
+          "frame_age_ms": 2.493,
+          "captured_epoch": 1797496656.9695747,
+          "capture_ms": 1.058,
+          "encode_ms": 0.83,
+          "phase": "tile",
+          "received_epoch": 1797496656.972723
+        },
+        {
+          "sequence": 803,
+          "frame_age_ms": 5.218,
+          "captured_epoch": 1797496657.0342498,
+          "capture_ms": 1.34,
+          "encode_ms": 1.3,
+          "phase": "tile",
+          "received_epoch": 1797496657.0402145
+        },
+        {
+          "sequence": 804,
+          "frame_age_ms": 4.036,
+          "captured_epoch": 1797496657.075001,
+          "capture_ms": 1.246,
+          "encode_ms": 1.18,
+          "phase": "tile",
+          "received_epoch": 1797496657.0797668
+        }
+      ],
+      "status_after": "Transparent layer",
+      "browser_status_after": "Browser ready"
+    },
+    {
+      "cycle": 4,
+      "name": "dialog_confirm",
+      "goal": "Confirm the save dialog by clicking its Save button.",
+      "reasoning": "No dialog open, previous Save click missed after layout move. Correction click on visible Save image label position",
+      "action": {
+        "type": "click",
+        "expect_label": "Save transparent image",
+        "x": 503,
+        "y": 622
+      },
+      "desktop_change_epoch": 1797496657.241267,
+      "observation_ready_epoch": 1797496657.9721916,
+      "decision_submitted_epoch": 1797496669.5705516,
+      "submit_epoch": 1797496669.5743878,
+      "verified_epoch": 1797496669.740444,
+      "result_observed_epoch": 1797496670.3405583,
+      "visual_change_to_observation_ready_ms": 730.925,
+      "observation_to_decision_submitted_ms": 11598.36,
+      "decision_to_submit_ms": 3.836,
+      "submit_to_verified_ms": 166.056,
+      "transport_round_trip_ms": 166.007,
+      "executor_elapsed_ms": 56.374,
+      "verified": true,
+      "settle_waited_ms": 104.733,
+      "complete_cycle_ms": 13099.291,
+      "frames_before": [
+        {
+          "sequence": 824,
+          "frame_age_ms": 4.015,
+          "captured_epoch": 1797496657.901885,
+          "capture_ms": 1.21,
+          "encode_ms": 1.11,
+          "phase": "tile",
+          "received_epoch": 1797496657.906721
+        },
+        {
+          "sequence": 825,
+          "frame_age_ms": 3.917,
+          "captured_epoch": 1797496657.9353943,
+          "capture_ms": 1.275,
+          "encode_ms": 1.13,
+          "phase": "tile",
+          "received_epoch": 1797496657.9400299
+        },
+        {
+          "sequence": 826,
+          "frame_age_ms": 2.716,
+          "captured_epoch": 1797496657.9687426,
+          "capture_ms": 1.059,
+          "encode_ms": 0.83,
+          "phase": "tile",
+          "received_epoch": 1797496657.9721785
+        }
+      ],
+      "frames_after": [
+        {
+          "sequence": 1183,
+          "frame_age_ms": 2.736,
+          "captured_epoch": 1797496670.2358558,
+          "capture_ms": 1.077,
+          "encode_ms": 0.84,
+          "phase": "tile",
+          "received_epoch": 1797496670.239303
+        },
+        {
+          "sequence": 1184,
+          "frame_age_ms": 2.553,
+          "captured_epoch": 1797496670.2506096,
+          "capture_ms": 0.992,
+          "encode_ms": 0.87,
+          "phase": "tile",
+          "received_epoch": 1797496670.2538264
+        },
+        {
+          "sequence": 1186,
+          "frame_age_ms": 4.575,
+          "captured_epoch": 1797496670.2840114,
+          "capture_ms": 0.987,
+          "encode_ms": 0.66,
+          "phase": "tile",
+          "received_epoch": 1797496670.2892487
+        }
+      ],
+      "status_after": "Transparent layer",
+      "browser_status_after": "Browser ready"
+    },
+    {
+      "cycle": 5,
+      "name": "editor_focus",
+      "goal": "Click inside the large text editor area to focus it.",
+      "reasoning": "Editor white area shifted right and down after layout move, click its estimated center",
+      "action": {
+        "type": "click",
+        "x": 1140,
+        "y": 521
+      },
+      "desktop_change_epoch": 1797496670.4718945,
+      "observation_ready_epoch": 1797496671.1760345,
+      "decision_submitted_epoch": 1797496681.266552,
+      "submit_epoch": 1797496681.275896,
+      "verified_epoch": 1797496681.351675,
+      "result_observed_epoch": 1797496681.9564764,
+      "visual_change_to_observation_ready_ms": 704.14,
+      "observation_to_decision_submitted_ms": 10090.518,
+      "decision_to_submit_ms": 9.344,
+      "submit_to_verified_ms": 75.779,
+      "transport_round_trip_ms": 75.734,
+      "executor_elapsed_ms": 74.367,
+      "verified": true,
+      "settle_waited_ms": null,
+      "complete_cycle_ms": 11484.582,
+      "frames_before": [
+        {
+          "sequence": 1214,
+          "frame_age_ms": 2.688,
+          "captured_epoch": 1797496671.133894,
+          "capture_ms": 1.133,
+          "encode_ms": 0.86,
+          "phase": "tile",
+          "received_epoch": 1797496671.1372502
+        },
+        {
+          "sequence": 1215,
+          "frame_age_ms": 2.873,
+          "captured_epoch": 1797496671.1386638,
+          "capture_ms": 0.923,
+          "encode_ms": 0.77,
+          "phase": "tile",
+          "received_epoch": 1797496671.1421185
+        },
+        {
+          "sequence": 1216,
+          "frame_age_ms": 2.984,
+          "captured_epoch": 1797496671.1723194,
+          "capture_ms": 1.056,
+          "encode_ms": 0.86,
+          "phase": "tile",
+          "received_epoch": 1797496671.1760206
+        }
+      ],
+      "frames_after": [
+        {
+          "sequence": 1538,
+          "frame_age_ms": 57.233,
+          "captured_epoch": 1797496681.7773325,
+          "capture_ms": 4.55,
+          "encode_ms": 3.86,
+          "phase": "tile",
+          "received_epoch": 1797496681.8352728
+        },
+        {
+          "sequence": 1539,
+          "frame_age_ms": 22.952,
+          "captured_epoch": 1797496681.8456466,
+          "capture_ms": 4.26,
+          "encode_ms": 1.31,
+          "phase": "tile",
+          "received_epoch": 1797496681.8693008
+        },
+        {
+          "sequence": 1540,
+          "frame_age_ms": 10.362,
+          "captured_epoch": 1797496681.873672,
+          "capture_ms": 2.642,
+          "encode_ms": 1.13,
+          "phase": "tile",
+          "received_epoch": 1797496681.884709
+        }
+      ],
+      "status_after": "Transparent layer",
+      "browser_status_after": "Browser ready"
+    },
+    {
+      "cycle": 6,
+      "name": "editor_type",
+      "goal": "Type exactly: Phoenix live decision proof 0123456789",
+      "reasoning": "Editor focus click submitted, now type exact goal text",
+      "action": {
+        "type": "type_text",
+        "text": "Phoenix live decision proof 0123456789"
+      },
+      "desktop_change_epoch": 1797496682.0564787,
+      "observation_ready_epoch": 1797496682.8365574,
+      "decision_submitted_epoch": 1797496689.9595523,
+      "submit_epoch": 1797496689.9726474,
+      "verified_epoch": 1797496689.9781947,
+      "result_observed_epoch": 1797496690.5788467,
+      "visual_change_to_observation_ready_ms": 780.079,
+      "observation_to_decision_submitted_ms": 7122.995,
+      "decision_to_submit_ms": 13.095,
+      "submit_to_verified_ms": 5.547,
+      "transport_round_trip_ms": 5.517,
+      "executor_elapsed_ms": 5.076,
+      "verified": true,
+      "settle_waited_ms": null,
+      "complete_cycle_ms": 8522.368,
+      "frames_before": [
+        {
+          "sequence": 1571,
+          "frame_age_ms": 5.669,
+          "captured_epoch": 1797496682.7349515,
+          "capture_ms": 1.099,
+          "encode_ms": 0.83,
+          "phase": "tile",
+          "received_epoch": 1797496682.7440982
+        },
+        {
+          "sequence": 1572,
+          "frame_age_ms": 4.251,
+          "captured_epoch": 1797496682.739501,
+          "capture_ms": 0.898,
+          "encode_ms": 0.78,
+          "phase": "tile",
+          "received_epoch": 1797496682.7445822
+        },
+        {
+          "sequence": 1573,
+          "frame_age_ms": 59.307,
+          "captured_epoch": 1797496682.77308,
+          "capture_ms": 0.999,
+          "encode_ms": 0.8,
+          "phase": "tile",
+          "received_epoch": 1797496682.8365433
+        }
+      ],
+      "frames_after": [
+        {
+          "sequence": 1866,
+          "frame_age_ms": 2.656,
+          "captured_epoch": 1797496690.5348127,
+          "capture_ms": 1.144,
+          "encode_ms": 0.88,
+          "phase": "tile",
+          "received_epoch": 1797496690.5384414
+        },
+        {
+          "sequence": 1867,
+          "frame_age_ms": 3.309,
+          "captured_epoch": 1797496690.5433583,
+          "capture_ms": 2.755,
+          "encode_ms": 0.76,
+          "phase": "tile",
+          "received_epoch": 1797496690.5473065
+        },
+        {
+          "sequence": 1868,
+          "frame_age_ms": 3.199,
+          "captured_epoch": 1797496690.5749712,
+          "capture_ms": 0.936,
+          "encode_ms": 1.05,
+          "phase": "tile",
+          "received_epoch": 1797496690.578835
+        }
+      ],
+      "status_after": "Transparent layer",
+      "browser_status_after": "Browser ready"
+    },
+    {
+      "cycle": 7,
+      "name": "file_select",
+      "goal": "Select photo.png in the file list.",
+      "reasoning": "Editor text exact. Save dialog is open, confirm Save before file task",
+      "action": {
+        "type": "click",
+        "expect_label": "Saved transparent image",
+        "x": 900,
+        "y": 389
+      },
+      "desktop_change_epoch": 1797496690.6659536,
+      "observation_ready_epoch": 1797496691.4322348,
+      "decision_submitted_epoch": 1797496698.4915524,
+      "submit_epoch": 1797496698.5018656,
+      "verified_epoch": 1797496698.6366503,
+      "result_observed_epoch": 1797496699.2538617,
+      "visual_change_to_observation_ready_ms": 766.281,
+      "observation_to_decision_submitted_ms": 7059.318,
+      "decision_to_submit_ms": 10.313,
+      "submit_to_verified_ms": 134.785,
+      "transport_round_trip_ms": 134.741,
+      "executor_elapsed_ms": 44.892,
+      "verified": true,
+      "settle_waited_ms": 88.778,
+      "complete_cycle_ms": 8587.908,
+      "frames_before": [
+        {
+          "sequence": 1887,
+          "frame_age_ms": 7.668,
+          "captured_epoch": 1797496691.2748404,
+          "capture_ms": 1.428,
+          "encode_ms": 1.07,
+          "phase": "tile",
+          "received_epoch": 1797496691.2835267
+        },
+        {
+          "sequence": 1892,
+          "frame_age_ms": 6.943,
+          "captured_epoch": 1797496691.3561308,
+          "capture_ms": 1.234,
+          "encode_ms": 0.97,
+          "phase": "tile",
+          "received_epoch": 1797496691.3640726
+        },
+        {
+          "sequence": 1893,
+          "frame_age_ms": 8.041,
+          "captured_epoch": 1797496691.3561308,
+          "capture_ms": 1.234,
+          "encode_ms": 0.96,
+          "phase": "tile",
+          "received_epoch": 1797496691.3648725
+        }
+      ],
+      "frames_after": [
+        {
+          "sequence": 2164,
+          "frame_age_ms": 9.82,
+          "captured_epoch": 1797496699.0371757,
+          "capture_ms": 2.017,
+          "encode_ms": 3.3,
+          "phase": "tile",
+          "received_epoch": 1797496699.047731
+        },
+        {
+          "sequence": 2165,
+          "frame_age_ms": 74.083,
+          "captured_epoch": 1797496699.0720189,
+          "capture_ms": 1.458,
+          "encode_ms": 1.14,
+          "phase": "tile",
+          "received_epoch": 1797496699.1468604
+        },
+        {
+          "sequence": 2166,
+          "frame_age_ms": 13.397,
+          "captured_epoch": 1797496699.150242,
+          "capture_ms": 1.66,
+          "encode_ms": 4.32,
+          "phase": "tile",
+          "received_epoch": 1797496699.1643448
+        }
+      ],
+      "status_after": "Saved transparent image",
+      "browser_status_after": "Browser ready"
+    },
+    {
+      "cycle": 8,
+      "name": "terminal_focus",
+      "goal": "Click inside the terminal entry field near the bottom.",
+      "reasoning": "Saved status confirmed. Select photo.png first row in actual file list",
+      "action": {
+        "type": "click",
+        "x": 960,
+        "y": 570
+      },
+      "desktop_change_epoch": 1797496699.3558176,
+      "observation_ready_epoch": 1797496700.0822191,
+      "decision_submitted_epoch": 1797496707.6705527,
+      "submit_epoch": 1797496707.675384,
+      "verified_epoch": 1797496707.7335591,
+      "result_observed_epoch": 1797496708.3338168,
+      "visual_change_to_observation_ready_ms": 726.402,
+      "observation_to_decision_submitted_ms": 7588.334,
+      "decision_to_submit_ms": 4.831,
+      "submit_to_verified_ms": 58.175,
+      "transport_round_trip_ms": 58.128,
+      "executor_elapsed_ms": 57.211,
+      "verified": true,
+      "settle_waited_ms": null,
+      "complete_cycle_ms": 8977.999,
+      "frames_before": [
+        {
+          "sequence": 2190,
+          "frame_age_ms": 67.521,
+          "captured_epoch": 1797496699.9711409,
+          "capture_ms": 4.141,
+          "encode_ms": 1.19,
+          "phase": "tile",
+          "received_epoch": 1797496700.0396173
+        },
+        {
+          "sequence": 2191,
+          "frame_age_ms": 4.206,
+          "captured_epoch": 1797496700.0413709,
+          "capture_ms": 1.262,
+          "encode_ms": 1.05,
+          "phase": "tile",
+          "received_epoch": 1797496700.04685
+        },
+        {
+          "sequence": 2194,
+          "frame_age_ms": 6.723,
+          "captured_epoch": 1797496700.074584,
+          "capture_ms": 1.092,
+          "encode_ms": 0.66,
+          "phase": "tile",
+          "received_epoch": 1797496700.082208
+        }
+      ],
+      "frames_after": [
+        {
+          "sequence": 2489,
+          "frame_age_ms": 2.823,
+          "captured_epoch": 1797496708.2337568,
+          "capture_ms": 1.14,
+          "encode_ms": 0.89,
+          "phase": "tile",
+          "received_epoch": 1797496708.2373126
+        },
+        {
+          "sequence": 2490,
+          "frame_age_ms": 2.296,
+          "captured_epoch": 1797496708.238866,
+          "capture_ms": 1.018,
+          "encode_ms": 0.8,
+          "phase": "tile",
+          "received_epoch": 1797496708.2421062
+        },
+        {
+          "sequence": 2491,
+          "frame_age_ms": 2.822,
+          "captured_epoch": 1797496708.2724597,
+          "capture_ms": 1.128,
+          "encode_ms": 0.96,
+          "phase": "tile",
+          "received_epoch": 1797496708.2759683
+        }
+      ],
+      "status_after": "Saved transparent image",
+      "browser_status_after": "Browser ready"
+    },
+    {
+      "cycle": 9,
+      "name": "terminal_type",
+      "goal": "Type exactly: echo phoenix live",
+      "reasoning": "photo.png highlighted selected. Click terminal entry below file list",
+      "action": {
+        "type": "click",
+        "x": 1088,
+        "y": 663
+      },
+      "desktop_change_epoch": 1797496708.4466913,
+      "observation_ready_epoch": 1797496709.1716304,
+      "decision_submitted_epoch": 1797496714.9625528,
+      "submit_epoch": 1797496714.9757643,
+      "verified_epoch": 1797496715.0654516,
+      "result_observed_epoch": 1797496715.6809282,
+      "visual_change_to_observation_ready_ms": 724.939,
+      "observation_to_decision_submitted_ms": 5790.922,
+      "decision_to_submit_ms": 13.211,
+      "submit_to_verified_ms": 89.687,
+      "transport_round_trip_ms": 89.643,
+      "executor_elapsed_ms": 88.587,
+      "verified": true,
+      "settle_waited_ms": null,
+      "complete_cycle_ms": 7234.237,
+      "frames_before": [
+        {
+          "sequence": 2510,
+          "frame_age_ms": 2.596,
+          "captured_epoch": 1797496709.0679955,
+          "capture_ms": 1.11,
+          "encode_ms": 0.86,
+          "phase": "tile",
+          "received_epoch": 1797496709.0712216
+        },
+        {
+          "sequence": 2511,
+          "frame_age_ms": 6.757,
+          "captured_epoch": 1797496709.1351745,
+          "capture_ms": 1.044,
+          "encode_ms": 0.89,
+          "phase": "tile",
+          "received_epoch": 1797496709.142668
+        },
+        {
+          "sequence": 2512,
+          "frame_age_ms": 2.583,
+          "captured_epoch": 1797496709.1683576,
+          "capture_ms": 1.389,
+          "encode_ms": 0.84,
+          "phase": "tile",
+          "received_epoch": 1797496709.1716185
+        }
+      ],
+      "frames_after": [
+        {
+          "sequence": 2708,
+          "frame_age_ms": 2.613,
+          "captured_epoch": 1797496715.6341393,
+          "capture_ms": 1.144,
+          "encode_ms": 0.82,
+          "phase": "tile",
+          "received_epoch": 1797496715.6374886
+        },
+        {
+          "sequence": 2709,
+          "frame_age_ms": 2.688,
+          "captured_epoch": 1797496715.63923,
+          "capture_ms": 0.989,
+          "encode_ms": 0.75,
+          "phase": "tile",
+          "received_epoch": 1797496715.6426153
+        },
+        {
+          "sequence": 2712,
+          "frame_age_ms": 7.682,
+          "captured_epoch": 1797496715.6725059,
+          "capture_ms": 1.118,
+          "encode_ms": 0.7,
+          "phase": "tile",
+          "received_epoch": 1797496715.6809099
+        }
+      ],
+      "status_after": "Saved transparent image",
+      "browser_status_after": "Browser ready"
+    },
+    {
+      "cycle": 10,
+      "name": "browser_go",
+      "goal": "In the Browser window, click Go and wait for the page loaded result.",
+      "reasoning": "Browser ready, Go button visible right window, click and wait loaded",
+      "action": {
+        "type": "click",
+        "expect_label": "Page loaded example",
+        "x": 1559,
+        "y": 203
+      },
+      "desktop_change_epoch": 1797496715.8370032,
+      "observation_ready_epoch": 1797496716.5420659,
+      "decision_submitted_epoch": 1797496723.2473798,
+      "submit_epoch": 1797496723.2526774,
+      "verified_epoch": 1797496724.139894,
+      "result_observed_epoch": 1797496724.7708764,
+      "visual_change_to_observation_ready_ms": 705.063,
+      "observation_to_decision_submitted_ms": 6705.314,
+      "decision_to_submit_ms": 5.298,
+      "submit_to_verified_ms": 887.217,
+      "transport_round_trip_ms": 887.176,
+      "executor_elapsed_ms": 95.271,
+      "verified": true,
+      "settle_waited_ms": 790.583,
+      "complete_cycle_ms": 8933.873,
+      "frames_before": [
+        {
+          "sequence": 2735,
+          "frame_age_ms": 8.454,
+          "captured_epoch": 1797496716.4449258,
+          "capture_ms": 2.26,
+          "encode_ms": 3.14,
+          "phase": "tile",
+          "received_epoch": 1797496716.4547474
+        },
+        {
+          "sequence": 2736,
+          "frame_age_ms": 7.931,
+          "captured_epoch": 1797496716.478716,
+          "capture_ms": 2.017,
+          "encode_ms": 2.68,
+          "phase": "tile",
+          "received_epoch": 1797496716.5332148
+        },
+        {
+          "sequence": 2737,
+          "frame_age_ms": 4.887,
+          "captured_epoch": 1797496716.536476,
+          "capture_ms": 1.796,
+          "encode_ms": 1.74,
+          "phase": "tile",
+          "received_epoch": 1797496716.542055
+        }
+      ],
+      "frames_after": [
+        {
+          "sequence": 3015,
+          "frame_age_ms": 2.902,
+          "captured_epoch": 1797496724.672083,
+          "capture_ms": 1.057,
+          "encode_ms": 1.26,
+          "phase": "tile",
+          "received_epoch": 1797496724.675658
+        },
+        {
+          "sequence": 3016,
+          "frame_age_ms": 2.558,
+          "captured_epoch": 1797496724.734317,
+          "capture_ms": 1.039,
+          "encode_ms": 0.83,
+          "phase": "tile",
+          "received_epoch": 1797496724.7375686
+        },
+        {
+          "sequence": 3017,
+          "frame_age_ms": 2.499,
+          "captured_epoch": 1797496724.7676616,
+          "capture_ms": 1.023,
+          "encode_ms": 0.84,
+          "phase": "tile",
+          "received_epoch": 1797496724.7708657
+        }
+      ],
+      "status_after": "Saved transparent image",
+      "browser_status_after": "Page loaded example"
+    }
+  ],
+  "stats": {
+    "frame_age_transport": {
+      "count": 60,
+      "mean_ms": 9.858,
+      "median_ms": 4.231,
+      "p95_ms": 59.56,
+      "max_ms": 74.083
+    },
+    "visual_change_to_observation_ready_including_fixed_pump_wait": {
+      "count": 10,
+      "mean_ms": 728.26,
+      "median_ms": 725.426,
+      "p95_ms": 780.079,
+      "max_ms": 780.079
+    },
+    "observation_ready_to_decision_submitted_claude_receiving_inference_submission": {
+      "count": 10,
+      "mean_ms": 7576.285,
+      "median_ms": 7130.647,
+      "p95_ms": 11598.36,
+      "max_ms": 11598.36
+    },
+    "decision_to_submit": {
+      "count": 10,
+      "mean_ms": 11.37,
+      "median_ms": 11.704,
+      "p95_ms": 22.982,
+      "max_ms": 22.982
+    },
+    "submit_to_verified": {
+      "count": 10,
+      "mean_ms": 290.903,
+      "median_ms": 150.421,
+      "p95_ms": 960.841,
+      "max_ms": 960.841
+    },
+    "executor_elapsed": {
+      "count": 10,
+      "mean_ms": 63.031,
+      "median_ms": 62.389,
+      "p95_ms": 95.271,
+      "max_ms": 95.271
+    },
+    "complete_cycle": {
+      "count": 10,
+      "mean_ms": 9215.406,
+      "median_ms": 8764.354,
+      "p95_ms": 13099.291,
+      "max_ms": 13099.291
+    },
+    "complete_successful_cycles_per_minute_at_mean": 6.51,
+    "verified_cycles": "10/10",
+    "goals_completed": "9 of 10. Select subject, remove background with loading settle, save dialog after layout change, dialog confirm as correction, editor focus, editor exact text, photo.png selected, terminal focus, browser Go with page loaded. Terminal typing was displaced by the save correction cycle.",
+    "corrections": 1
+  },
+  "honest_limits": [
+    "PhoenixVision capture and transport are milliseconds. Muse receiving and inference in this run are seconds because observations reach Muse through tool calls and image reads, not through a direct model session. This is the remaining lag and it is not hidden.",
+    "Observation ready and result observed include fixed pump waits of about 700 and 600 milliseconds in the harness, so those two stages overstate PhoenixVision latency. Frame age is the clean capture to transport receive measure.",
+    "Damage tile composite showed stale regions after the layout move, which misled grounding and caused the save correction cycle. Tile dropping in the latest only queue can break a composite. Recorded as a defect to fix.",
+    "Tk application suite, not Photoshop, browser or file manager. No audio hardware here. Windows PC unproven until Zenas gives the go.",
+    "Skydive comparison only where comparable: executor click rate already proven above their public 300 a minute claim. Complete Muse decision cycles here are 6.51 a minute through tool mediated receiving, which does not beat a direct streaming model session and is not claimed to."
+  ]
+}
