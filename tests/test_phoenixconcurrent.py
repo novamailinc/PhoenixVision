@@ -27,6 +27,18 @@ def run(coro):
     return asyncio.run(coro)
 
 
+async def wait_until(predicate, timeout=10.0):
+    # Real time deadline, not iteration count. Small asyncio sleeps
+    # can return almost immediately on Windows, so counting loop
+    # iterations does not measure elapsed time there.
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(0.01)
+    return predicate()
+
+
 class QueueTests(unittest.TestCase):
     def test_latest_queue_discards_obsolete_and_retains_timing(self):
         async def scenario():
@@ -146,20 +158,14 @@ class RuntimeTests(unittest.TestCase):
                     instruction_id="task",
                     actions=[{"action": {"type": "launch_app", "target": "Photoshop", "reversible": True}, "expected_labels": ["Photoshop"]}],
                 )
-                for _ in range(600):
-                    if "launch_app" in executed:
-                        break
-                    await asyncio.sleep(0.01)
+                await wait_until(lambda: "launch_app" in executed)
                 self.assertIn("launch_app", executed, str(runtime.state()) + str(list(runtime.event_log)[-20:]))
                 await runtime.submit_instruction(
                     "Hover layers",
                     instruction_id="hover task",
                     actions=[{"action": {"type": "hover", "x": 1, "y": 2, "reversible": True}, "expected_labels": ["Layers Panel"]}],
                 )
-                for _ in range(200):
-                    if runtime.action_busy:
-                        break
-                    await asyncio.sleep(0.01)
+                await wait_until(lambda: runtime.action_busy)
                 self.assertTrue(runtime.action_busy)
                 result = await runtime.submit_instruction(
                     "Scroll now",
@@ -167,10 +173,7 @@ class RuntimeTests(unittest.TestCase):
                     actions=[{"action": {"type": "scroll", "x": 1, "y": 2, "delta_y": 1, "reversible": True}}],
                 )
                 self.assertTrue(result["accepted_while_busy"])
-                for _ in range(600):
-                    if "scroll" in executed:
-                        break
-                    await asyncio.sleep(0.01)
+                await wait_until(lambda: "scroll" in executed)
                 self.assertIn("scroll", executed)
                 await runtime.barge_in("changed mind")
                 state = runtime.state()
@@ -260,16 +263,10 @@ class RuntimeTests(unittest.TestCase):
                         }
                     ],
                 )
-                for _ in range(1500):
-                    if "Transparent Layer" in labels:
-                        break
-                    await asyncio.sleep(0.01)
+                await wait_until(lambda: "Transparent Layer" in labels, timeout=15.0)
                 self.assertIn("Transparent Layer", labels, str(runtime.state()) + str(list(runtime.event_log)[-20:]))
                 self.assertEqual(attempts["remove"], 2)
-                for _ in range(200):
-                    if runtime.observer.verified >= 2:
-                        break
-                    await asyncio.sleep(0.01)
+                await wait_until(lambda: runtime.observer.verified >= 2)
                 state = runtime.state()
                 self.assertGreaterEqual(state["observer"]["failed"], 1)
                 self.assertGreaterEqual(state["observer"]["corrections"], 1)
@@ -303,10 +300,7 @@ class RuntimeTests(unittest.TestCase):
                         }
                     ],
                 )
-                for _ in range(100):
-                    if "move" in calls:
-                        break
-                    await asyncio.sleep(0.01)
+                await wait_until(lambda: "move" in calls)
                 self.assertEqual(calls[:2], ["click", "move"])
                 self.assertEqual(runtime.state()["metrics"]["actions_failed"], 1)
             finally:
