@@ -1,0 +1,101 @@
+{
+  "version": "4.9.0",
+  "display": ":99",
+  "contexts": {
+    "mode": "background",
+    "user_cursor_untouched": true,
+    "contexts": [
+      {
+        "id": "cursor-510f4d72",
+        "agent": "agent one",
+        "window_id": null,
+        "window_title": "Editor window",
+        "state": "paused",
+        "label": "Paused by user",
+        "x": 220.0,
+        "y": 560.0,
+        "visible": true,
+        "guide": {
+          "x": 500.0,
+          "y": 300.0
+        },
+        "trail_points": 40,
+        "accent": [
+          100,
+          116,
+          139
+        ],
+        "changed_at": 1797506881.851173
+      },
+      {
+        "id": "cursor-31cef9ad",
+        "agent": "agent two",
+        "window_id": null,
+        "window_title": "Browser window",
+        "state": "done",
+        "label": "Browser task done",
+        "x": 760.0,
+        "y": 180.0,
+        "visible": true,
+        "guide": null,
+        "trail_points": 0,
+        "accent": [
+          34,
+          197,
+          94
+        ],
+        "changed_at": 1797506881.3569622
+      },
+      {
+        "id": "cursor-718dddcf",
+        "agent": "agent three",
+        "window_id": null,
+        "window_title": "Editor window",
+        "state": "error",
+        "label": "Needs attention",
+        "x": 300.0,
+        "y": 520.0,
+        "visible": true,
+        "guide": null,
+        "trail_points": 0,
+        "accent": [
+          239,
+          68,
+          68
+        ],
+        "changed_at": 1797506881.3569684
+      }
+    ]
+  },
+  "user_cursor_before": [
+    640,
+    400
+  ],
+  "user_cursor_after": [
+    640,
+    400
+  ],
+  "user_cursor_untouched": true,
+  "overlay_frames": 22,
+  "curved_move_frames": 19,
+  "curved_move_seconds": 2.317,
+  "screenshots": [
+    "proof_cursor/states_background.png",
+    "proof_cursor/curved_move.png",
+    "proof_cursor/click_pulse_guide.png",
+    "proof_cursor/drag_paused.png"
+  ],
+  "states_shown": [
+    "working",
+    "thinking",
+    "listening",
+    "done",
+    "error",
+    "paused"
+  ],
+  "limits": [
+    "Linux X11 overlay proven on Xvfb virtual desktop",
+    "Windows layered overlay code shipped, PC run unproven",
+    "Background targeting shows separate arrows per window; real input injection still uses the system pointer in takeover, background input routing is platform limited"
+  ]
+}

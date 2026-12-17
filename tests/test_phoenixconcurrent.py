@@ -335,7 +335,7 @@ class RuntimeTests(unittest.TestCase):
                 self.assertTrue(executed)
                 self.assertTrue(state_path.exists())
                 saved = json.loads(state_path.read_text())
-                self.assertEqual(saved["version"], "4.8.0")
+                self.assertEqual(saved["version"], "4.9.0")
             finally:
                 controller.stop()
 
@@ -415,7 +415,7 @@ class BridgeIntegrationTests(unittest.TestCase):
             "/concurrent/interrupt",
         ):
             self.assertIn(path, source)
-        self.assertEqual(phoenixvision.VERSION, "4.8.0")
+        self.assertEqual(phoenixvision.VERSION, "4.9.0")
         self.assertTrue(hasattr(phoenixvision.BridgeState, "concurrent_instruction"))
         self.assertTrue(hasattr(phoenixvision.Client, "concurrent_instruction"))
 

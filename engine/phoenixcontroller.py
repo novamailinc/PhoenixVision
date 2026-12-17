@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-VERSION = "4.8.0"
+VERSION = "4.9.0"
 CURSOR_STATES = ("idle", "listening", "thinking", "working", "paused", "error", "done")
 PRIORITIES = {"stop": 0, "correction": 1, "user": 2, "background": 3}
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/novamailinc/PhoenixVision/main/version.json"
@@ -93,9 +93,18 @@ class Metrics:
 
 
 class CompanionCursor:
-    """Visible companion cursor state shared with tray and console."""
+    """Visible companion cursor state shared with tray and console.
+
+    Backed by the virtual cursor manager: the bold black arrow with
+    white outline from phoenixcursor, one context per agent thread,
+    background window targeting with the user cursor untouched.
+    """
 
     def __init__(self) -> None:
+        import phoenixcursor
+        self.manager = phoenixcursor.CursorManager()
+        self.primary = self.manager.create(agent="phoenix",
+                                           context_id="primary")
         self.state = "idle"
         self.x = 0
         self.y = 0
@@ -114,10 +123,15 @@ class CompanionCursor:
         if label:
             self.label = label
         self.changed_at = _now()
+        self.primary.set_state(state, self.label)
+        if x is not None and y is not None:
+            self.primary.move_to(self.x, self.y)
         return self.snapshot()
 
     def snapshot(self) -> Dict[str, Any]:
-        return {"state": self.state, "x": self.x, "y": self.y, "label": self.label, "changed_at": self.changed_at}
+        return {"state": self.state, "x": self.x, "y": self.y,
+                "label": self.label, "changed_at": self.changed_at,
+                "virtual_cursor": self.manager.snapshot()}
 
 
 class PersistentController:

@@ -2,6 +2,10 @@ Phoenix Vision
 
 Phoenix Vision is Windows computer use software built from the OpenAI computer use repository structure, stripped of the parts that cause lag and weak accuracy, then advanced with Phoenix as the agent and model.
 
+## Virtual cursor
+
+The agent own visible hand: a bold black arrow pointer with thick white outline and soft shadow, exact style chosen by Zenas. Each agent thread owns a separate cursor context bound to its target window, so parallel agents each show their own arrow in their own window while the user cursor stays untouched in background mode. States idle, listening, thinking, working, paused, error and done read from a tail badge plus motion. Visible curved movement, click pulse, drag trail and guide point ring included. Linux X11 shaped overlay proven live with screenshots in proof_cursor and numbers in PROOF_4_9_0.json. Windows layered click through overlay ships the same sprite, PC run pending approval.
+
 ## Benchmark
 
 Phoenix Vision speed is measured in public with proof files in this repository. The numbers below come from the Linux proof runs recorded in [PROOF_4_5_0.json](PROOF_4_5_0.json), [PROOF_4_4_0.json](PROOF_4_4_0.json), [PROOF_LINUX_SPEED.json](PROOF_LINUX_SPEED.json), [PROOF_4_2_0.json](PROOF_4_2_0.json) and [PROOF_4_1_0.json](PROOF_4_1_0.json). [BENCHMARK.md](BENCHMARK.md) keeps the wider benchmark notes and targets.
