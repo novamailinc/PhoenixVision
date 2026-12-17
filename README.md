@@ -2,6 +2,12 @@ Phoenix Vision
 
 Phoenix Vision is Windows computer use software built from the OpenAI computer use repository structure, stripped of the parts that cause lag and weak accuracy, then advanced with Phoenix as the agent and model.
 
+## Isolated execution environment, version 5.0.0
+
+Isolation is the whole environment, not merely the cursor. On Windows, the primary platform, every agent gets its own host process bound to a dedicated window station and desktop object, applications launched with lpDesktop naming that desktop, per agent profile, home, browser profile and clipboard, job object resource limits, permission scopes, window message and UI Automation routing to agent desktop handles, PrintWindow observation, and crash recovery that restarts disarmed. SwitchDesktop is never called, so the user desktop stays untouched. Actions windows runner smoke creates real desktop objects and launches applications on them. PC qualification on Zenas machine remains pending approval, and background input limits are named in RELEASE_NOTES_5_0_0.md.
+
+Linux proof is secondary and live: three parallel agents on separate X servers with separate auth cookies, sessions, homes, clipboards and input, sandboxed applications with network deny, other agent home denied, scope refusals named, crash recovery disarmed, user cursor untouched at 321, 234 before and after. Proof in PROOF_5_0_0.json and proof_isolation screenshots.
+
 ## Virtual cursor
 
 The agent own visible hand: a bold black arrow pointer with thick white outline and soft shadow, exact style chosen by Zenas. Each agent thread owns a separate cursor context bound to its target window, so parallel agents each show their own arrow in their own window while the user cursor stays untouched in background mode. States idle, listening, thinking, working, paused, error and done read from a tail badge plus motion. Visible curved movement, click pulse, drag trail and guide point ring included. Linux X11 shaped overlay proven live with screenshots in proof_cursor and numbers in PROOF_4_9_0.json. Windows layered click through overlay ships the same sprite, PC run pending approval.

@@ -1437,7 +1437,7 @@ class ConcurrentRuntime:
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
-                "version": "4.9.0",
+                "version": "5.0.0",
                 "running": self.running,
                 "generation": self.generation,
                 "mode": self.safety.mode,
@@ -1471,7 +1471,7 @@ class ConcurrentRuntime:
         latencies = self.metrics["action_latency_ms"]
         return {
             "ok": True,
-            "version": "4.9.0",
+            "version": "5.0.0",
             "running": self.running,
             "started_epoch": self.started_epoch,
             "workers": {

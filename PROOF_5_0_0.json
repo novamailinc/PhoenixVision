@@ -1,0 +1,331 @@
+{
+  "version": "5.0.0",
+  "agents": {
+    "alpha": {
+      "agent_id": "alpha",
+      "display": ":124",
+      "display_number": 124,
+      "width": 1000,
+      "height": 680,
+      "alive": true,
+      "armed": false,
+      "recoveries": 1,
+      "home": "/tmp/phoenix_isolation_proof/alpha/home",
+      "browser_profile": "/tmp/phoenix_isolation_proof/alpha/browser",
+      "network": "deny",
+      "sandbox": true,
+      "sandbox_info": {
+        "bwrap": "/usr/bin/bwrap",
+        "unshare": "/usr/bin/unshare",
+        "netns": true,
+        "available": true
+      },
+      "apps": [
+        {
+          "pid": 3500,
+          "exe": "python3",
+          "argv": [
+            "python3",
+            "/tmp/phoenix_isolation_proof/alpha/home/app.py",
+            "Alpha Editor",
+            "#0f766e",
+            "/tmp/phoenix_isolation_proof/beta/home/secret.txt"
+          ],
+          "sandboxed": true,
+          "network": "deny",
+          "started_at": 1797509054.5033884
+        },
+        {
+          "pid": 3555,
+          "exe": "python3",
+          "argv": [
+            "python3",
+            "/tmp/phoenix_isolation_proof/alpha/home/app.py",
+            "Alpha Editor",
+            "#0f766e",
+            "/tmp/phoenix_isolation_proof/beta/home/secret.txt"
+          ],
+          "sandboxed": true,
+          "network": "deny",
+          "started_at": 1797509067.645423
+        }
+      ],
+      "disk": {
+        "used_mb": 3.363,
+        "limit_mb": 4096,
+        "within": true
+      },
+      "limits": {
+        "cpu_seconds": 600,
+        "memory_mb": 2048,
+        "max_processes": 256,
+        "open_files": 1024,
+        "disk_mb": 4096
+      },
+      "scopes": {
+        "filesystem_read": [
+          "/tmp/phoenix_isolation_proof/alpha"
+        ],
+        "filesystem_write": [
+          "/tmp/phoenix_isolation_proof/alpha"
+        ],
+        "applications": [
+          "python3"
+        ],
+        "network": "deny"
+      }
+    },
+    "beta": {
+      "agent_id": "beta",
+      "display": ":122",
+      "display_number": 122,
+      "width": 1000,
+      "height": 680,
+      "alive": true,
+      "armed": false,
+      "recoveries": 0,
+      "home": "/tmp/phoenix_isolation_proof/beta/home",
+      "browser_profile": "/tmp/phoenix_isolation_proof/beta/browser",
+      "network": "deny",
+      "sandbox": true,
+      "sandbox_info": {
+        "bwrap": "/usr/bin/bwrap",
+        "unshare": "/usr/bin/unshare",
+        "netns": true,
+        "available": true
+      },
+      "apps": [
+        {
+          "pid": 3503,
+          "exe": "python3",
+          "argv": [
+            "python3",
+            "/tmp/phoenix_isolation_proof/beta/home/app.py",
+            "Beta Notes",
+            "#b45309",
+            "/tmp/phoenix_isolation_proof/alpha/home/secret.txt"
+          ],
+          "sandboxed": true,
+          "network": "deny",
+          "started_at": 1797509054.551949
+        }
+      ],
+      "disk": {
+        "used_mb": 3.362,
+        "limit_mb": 4096,
+        "within": true
+      },
+      "limits": {
+        "cpu_seconds": 600,
+        "memory_mb": 2048,
+        "max_processes": 256,
+        "open_files": 1024,
+        "disk_mb": 4096
+      },
+      "scopes": {
+        "filesystem_read": [
+          "/tmp/phoenix_isolation_proof/beta"
+        ],
+        "filesystem_write": [
+          "/tmp/phoenix_isolation_proof/beta"
+        ],
+        "applications": [
+          "python3"
+        ],
+        "network": "deny"
+      }
+    },
+    "gamma": {
+      "agent_id": "gamma",
+      "display": ":123",
+      "display_number": 123,
+      "width": 1000,
+      "height": 680,
+      "alive": true,
+      "armed": false,
+      "recoveries": 0,
+      "home": "/tmp/phoenix_isolation_proof/gamma/home",
+      "browser_profile": "/tmp/phoenix_isolation_proof/gamma/browser",
+      "network": "deny",
+      "sandbox": true,
+      "sandbox_info": {
+        "bwrap": "/usr/bin/bwrap",
+        "unshare": "/usr/bin/unshare",
+        "netns": true,
+        "available": true
+      },
+      "apps": [
+        {
+          "pid": 3506,
+          "exe": "python3",
+          "argv": [
+            "python3",
+            "/tmp/phoenix_isolation_proof/gamma/home/app.py",
+            "Gamma Board",
+            "#6d28d9",
+            "/tmp/phoenix_isolation_proof/alpha/home/secret.txt"
+          ],
+          "sandboxed": true,
+          "network": "deny",
+          "started_at": 1797509054.6604834
+        }
+      ],
+      "disk": {
+        "used_mb": 3.362,
+        "limit_mb": 4096,
+        "within": true
+      },
+      "limits": {
+        "cpu_seconds": 600,
+        "memory_mb": 2048,
+        "max_processes": 256,
+        "open_files": 1024,
+        "disk_mb": 4096
+      },
+      "scopes": {
+        "filesystem_read": [
+          "/tmp/phoenix_isolation_proof/gamma"
+        ],
+        "filesystem_write": [
+          "/tmp/phoenix_isolation_proof/gamma"
+        ],
+        "applications": [
+          "python3"
+        ],
+        "network": "deny"
+      }
+    }
+  },
+  "results": {
+    "alpha": {
+      "title": "Alpha Editor",
+      "text": "hello from alpha",
+      "clicks": 1,
+      "network": "blocked",
+      "other_home": "denied:FileNotFoundError",
+      "home": "/tmp/phoenix_isolation_proof/alpha/home",
+      "display": ":121"
+    },
+    "beta": {
+      "title": "Beta Notes",
+      "text": "hello from beta",
+      "clicks": 1,
+      "network": "blocked",
+      "other_home": "denied:FileNotFoundError",
+      "home": "/tmp/phoenix_isolation_proof/beta/home",
+      "display": ":122"
+    },
+    "gamma": {
+      "title": "Gamma Board",
+      "text": "hello from gamma",
+      "clicks": 1,
+      "network": "blocked",
+      "other_home": "denied:FileNotFoundError",
+      "home": "/tmp/phoenix_isolation_proof/gamma/home",
+      "display": ":123"
+    }
+  },
+  "clipboard": {
+    "alpha": "alpha clipboard only",
+    "beta": "error:RuntimeError"
+  },
+  "refusals": {
+    "application": "application not in agent allowlist: curl",
+    "path": "path outside agent scope: /tmp/phoenix_isolation_proof/beta/home/secret.txt",
+    "traversal": "path outside agent scope: /tmp/phoenix_isolation_proof/alpha/home/../../beta/home/secret.txt"
+  },
+  "recovery": {
+    "state": {
+      "agent_id": "alpha",
+      "display": ":124",
+      "display_number": 124,
+      "width": 1000,
+      "height": 680,
+      "alive": true,
+      "armed": false,
+      "recoveries": 1,
+      "home": "/tmp/phoenix_isolation_proof/alpha/home",
+      "browser_profile": "/tmp/phoenix_isolation_proof/alpha/browser",
+      "network": "deny",
+      "sandbox": true,
+      "sandbox_info": {
+        "bwrap": "/usr/bin/bwrap",
+        "unshare": "/usr/bin/unshare",
+        "netns": true,
+        "available": true
+      },
+      "apps": [
+        {
+          "pid": 3500,
+          "exe": "python3",
+          "argv": [
+            "python3",
+            "/tmp/phoenix_isolation_proof/alpha/home/app.py",
+            "Alpha Editor",
+            "#0f766e",
+            "/tmp/phoenix_isolation_proof/beta/home/secret.txt"
+          ],
+          "sandboxed": true,
+          "network": "deny",
+          "started_at": 1797509054.5033884
+        }
+      ],
+      "disk": {
+        "used_mb": 3.363,
+        "limit_mb": 4096,
+        "within": true
+      },
+      "limits": {
+        "cpu_seconds": 600,
+        "memory_mb": 2048,
+        "max_processes": 256,
+        "open_files": 1024,
+        "disk_mb": 4096
+      },
+      "scopes": {
+        "filesystem_read": [
+          "/tmp/phoenix_isolation_proof/alpha"
+        ],
+        "filesystem_write": [
+          "/tmp/phoenix_isolation_proof/alpha"
+        ],
+        "applications": [
+          "python3"
+        ],
+        "network": "deny"
+      },
+      "recovered": true
+    },
+    "profile_survived": true,
+    "armed_after": false
+  },
+  "user_cursor": {
+    "before": [
+      321,
+      234
+    ],
+    "after": [
+      321,
+      234
+    ],
+    "untouched": true
+  },
+  "screenshots": [
+    "/home/hatch/workspace/phoenixvision/software/proof_isolation/alpha.png",
+    "/home/hatch/workspace/phoenixvision/software/proof_isolation/beta.png",
+    "/home/hatch/workspace/phoenixvision/software/proof_isolation/gamma.png",
+    "/home/hatch/workspace/phoenixvision/software/proof_isolation/parallel_agents.png"
+  ],
+  "checks": {
+    "distinct_displays": true,
+    "distinct_homes": true,
+    "text_exact": true,
+    "network_blocked": true,
+    "other_home_denied": true,
+    "clipboard_isolated": true,
+    "refusals_named": true,
+    "recovery_disarmed": true,
+    "user_cursor_untouched": true
+  },
+  "passed": true
+}
