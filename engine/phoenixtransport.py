@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import socket
 import struct
 import threading
@@ -108,6 +109,13 @@ def _valid_operation_timeout(value: Any) -> float:
 def _apply_send_timeout(conn: socket.socket, timeout_s: float) -> None:
     """Bound socket sends without turning receives into timed reads."""
     timeout_s = _valid_timeout(timeout_s)
+    if os.name == "nt":
+        try:
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO,
+                            int(timeout_s * 1000))
+        except (AttributeError, OSError):
+            pass
+        return
     try:
         seconds = int(timeout_s)
         micros = int(round((timeout_s - seconds) * 1000000))
@@ -923,6 +931,7 @@ class DirectTransportClient:
         self._send_lock = threading.Lock()
         self._lock = threading.RLock()
         self._waiters: Dict[str, threading.Event] = {}
+        self._interrupt_acks: Dict[int, threading.Event] = {}
         self._results: Dict[str, Dict[str, Any]] = {}
         self._acks: Dict[str, Dict[str, Any]] = {}
         self.latest_screen: Optional[Dict[str, Any]] = None
@@ -1198,6 +1207,15 @@ class DirectTransportClient:
                 action_id = payload.get("action_id", "")
                 if not isinstance(action_id, str):
                     action_id = ""
+                if kind == "action_ack" and payload.get(
+                        "acknowledged") in ("interrupt", "supersede_task"):
+                    result = payload.get("result")
+                    gen = result.get("generation") if isinstance(
+                        result, dict) else None
+                    with self._lock:
+                        ack_event = self._interrupt_acks.get(gen)
+                    if ack_event is not None:
+                        ack_event.set()
                 if kind == "action_ack" and action_id:
                     with self._lock:
                         if action_id in self._waiters:
@@ -1429,11 +1447,22 @@ class DirectTransportClient:
             "payload": {"reason": reason, "new_task_id": new_task_id,
                         "disarm": disarm},
         }
+        ack_event = threading.Event()
+        with self._lock:
+            self._interrupt_acks[self.generation] = ack_event
         try:
             self._send(kind, message)
         except Exception:
+            with self._lock:
+                self._interrupt_acks.pop(self.generation, None)
             self.generation = previous
             raise
+        # Interrupt is only real once the body acknowledges the new
+        # generation. Returning earlier lets an executing action
+        # finish as success after the caller asked to stop it.
+        ack_event.wait(timeout=2.0)
+        with self._lock:
+            self._interrupt_acks.pop(self.generation, None)
 
     def ping(self, timeout: float = 5.0) -> float:
         """Wire round trip in milliseconds, measured on pong echo."""

@@ -59,7 +59,7 @@ jobs:
       - name: Install Linux test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb libportaudio2 libx11-6 libxtst6 libxext6 libxdamage1 libxfixes3
+          sudo apt-get install -y xvfb bubblewrap libportaudio2 libx11-6 libxtst6 libxext6 libxdamage1 libxfixes3
           python -m pip install --upgrade pip pillow numpy websockets sounddevice python-xlib pyautogui playwright
       - name: Test Phoenix Vision
         run: xvfb-run -a -s "-screen 0 1920x1080x24" python -m unittest discover -s tests

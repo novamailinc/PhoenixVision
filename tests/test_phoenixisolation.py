@@ -89,6 +89,7 @@ class ScopeTests(unittest.TestCase):
                 limits=iso.ResourceLimits(memory_mb=True)).validate()
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "linux only")
 class LinuxEnvironmentTests(unittest.TestCase):
     def make_env(self, tmp, **scope_kwargs):
         scope_kwargs.setdefault("applications", ["python3"])
@@ -233,6 +234,7 @@ class LinuxEnvironmentTests(unittest.TestCase):
     and importlib.util.find_spec("Xlib") is not None
     and iso.sandbox_available()["available"],
     "linux sandbox or Xlib unavailable")
+@unittest.skipUnless(sys.platform.startswith("linux"), "linux only")
 class LinuxLiveTests(unittest.TestCase):
     def test_launch_reap_and_stop_identity(self):
         with tempfile.TemporaryDirectory() as tmp:

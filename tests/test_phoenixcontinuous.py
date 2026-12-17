@@ -165,7 +165,7 @@ class ContinuousTests(unittest.IsolatedAsyncioTestCase):
         async def visual():
             for index in range(4):
                 yield index
-                await asyncio.sleep(0.005)
+                await asyncio.sleep(0.02)
 
         async def perception(kind, value, state):
             calls["perception"] += 1

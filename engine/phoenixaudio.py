@@ -1410,8 +1410,8 @@ class StreamedAudioEngine:
             now = time.monotonic()
             stamp = now if capture_monotonic is None \
                 else float(capture_monotonic)
-            stamp = max(min(stamp, now), self.last_capture_monotonic) \
-                if self.last_capture_monotonic else min(stamp, now)
+            if self.last_capture_monotonic:
+                stamp = max(stamp, self.last_capture_monotonic)
             self.last_capture_monotonic = stamp
             chunk = PcmChunk(
                 pcm=mono,

@@ -234,7 +234,7 @@ def _absolute_path_args(argv: Sequence[str]) -> List[str]:
     for part in argv[1:]:
         if ABSOLUTE_ARG_RE.match(part):
             found.append(part)
-        elif not IS_WINDOWS and part.startswith("/"):
+        elif part.startswith("/") or part.startswith("\\"):
             found.append(part)
     return found
 
