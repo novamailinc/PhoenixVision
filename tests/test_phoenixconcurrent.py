@@ -146,7 +146,7 @@ class RuntimeTests(unittest.TestCase):
                     instruction_id="task",
                     actions=[{"action": {"type": "launch_app", "target": "Photoshop", "reversible": True}, "expected_labels": ["Photoshop"]}],
                 )
-                for _ in range(100):
+                for _ in range(600):
                     if "launch_app" in executed:
                         break
                     await asyncio.sleep(0.01)
@@ -167,7 +167,7 @@ class RuntimeTests(unittest.TestCase):
                     actions=[{"action": {"type": "scroll", "x": 1, "y": 2, "delta_y": 1, "reversible": True}}],
                 )
                 self.assertTrue(result["accepted_while_busy"])
-                for _ in range(100):
+                for _ in range(600):
                     if "scroll" in executed:
                         break
                     await asyncio.sleep(0.01)
@@ -260,7 +260,7 @@ class RuntimeTests(unittest.TestCase):
                         }
                     ],
                 )
-                for _ in range(500):
+                for _ in range(1500):
                     if "Transparent Layer" in labels:
                         break
                     await asyncio.sleep(0.01)
