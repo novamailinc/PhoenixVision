@@ -405,3 +405,71 @@ class AgentSession:
 
 def token_fingerprint(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()[:12] if token else ""
+
+
+LOADING_TERMS = ("loading", "please wait", "working", "spinner",
+                 "progress", "starting", "opening")
+
+
+def wait_for_settle(check: Callable[[], Dict[str, Any]],
+                    expect_label: str = "",
+                    timeout_s: float = 3.0,
+                    poll_s: float = 0.02,
+                    settle_s: float = 0.06) -> Dict[str, Any]:
+    """Verify after loading settles, never during it.
+
+    The check callback returns visible labels and a signature of
+    visible state. While a loading label is present, or the
+    signature keeps changing, verification waits. It passes only
+    when the expected label is present in a settled state, or when
+    no label was expected and state settled. Every poll is counted
+    and the waited time is reported, so a slow application is
+    measured, not misjudged as a failed action. This fixes the
+    loading timing flaw where instant verification failed actions
+    that had actually succeeded.
+    """
+    started = time.perf_counter()
+    deadline = started + max(0.05, timeout_s)
+    polls = 0
+    last_signature = None
+    stable_since: Optional[float] = None
+    labels: List[str] = []
+    while True:
+        state = check() or {}
+        polls += 1
+        labels = [str(item) for item in state.get("labels", [])]
+        signature = state.get("signature", tuple(labels))
+        loading = any(term in label.lower()
+                      for label in labels for term in LOADING_TERMS)
+        expected_present = (not expect_label) or any(
+            expect_label.lower() in label.lower() for label in labels)
+        now = time.perf_counter()
+        if signature == last_signature and not loading:
+            if stable_since is None:
+                stable_since = now
+        else:
+            stable_since = None
+            last_signature = signature
+        settled = (stable_since is not None
+                   and now - stable_since >= settle_s)
+        waited_ms = round((now - started) * 1000, 3)
+        if settled and expected_present:
+            return {"verified": True, "settled": True, "polls": polls,
+                    "waited_ms": waited_ms, "labels": labels[:20],
+                    "expect_label": expect_label}
+        if settled and expect_label and not expected_present \
+                and waited_ms > 250:
+            # Settled without the expected label for a real while:
+            # that is a genuine miss, correction may proceed.
+            return {"verified": False, "settled": True, "polls": polls,
+                    "waited_ms": waited_ms, "labels": labels[:20],
+                    "expect_label": expect_label,
+                    "note": "settled without expected label"}
+        if now >= deadline:
+            return {"verified": bool(expected_present and not loading),
+                    "settled": False, "polls": polls,
+                    "waited_ms": waited_ms, "labels": labels[:20],
+                    "expect_label": expect_label,
+                    "note": "settle timeout, loading still present"
+                    if loading else "settle timeout"}
+        time.sleep(poll_s)

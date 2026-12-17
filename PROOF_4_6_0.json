@@ -1,0 +1,565 @@
+{
+  "version": "4.6.0",
+  "display": ":96",
+  "honest_limits": [
+    "Decision function in this proof is deterministic and stands in for Muse reasoning to isolate transport and body speed. Model inference time is not measured in this box.",
+    "No sound device on this Linux box. Audio observation push is measured with PCM chunks through the transport. Microphone and speaker hardware remain unproven here.",
+    "No Photoshop, browser or file manager installed here. The Tk suite is the Photoshop shape scenario, named as such.",
+    "Windows PC unproven until Zenas gives the go."
+  ],
+  "transport_start": {
+    "ok": true,
+    "host": "127.0.0.1",
+    "port": 45927,
+    "transport": "direct binary streaming"
+  },
+  "results": {
+    "welcome_error": null,
+    "ping_rtt_ms": [
+      0.913,
+      0.286,
+      0.167,
+      0.526,
+      0.085,
+      0.244,
+      0.479,
+      0.85,
+      0.072,
+      0.057,
+      0.06,
+      0.06,
+      0.059,
+      0.077,
+      0.055,
+      0.063,
+      0.059,
+      0.082,
+      0.063,
+      0.053
+    ],
+    "stream_ready": true,
+    "live_visual": {
+      "seconds": 5.025,
+      "frames_received": 122,
+      "frames_per_second": 24.28,
+      "frame_age": {
+        "count": 122,
+        "mean_ms": 8.779,
+        "median_ms": 3.968,
+        "p95_ms": 18.705,
+        "max_ms": 368.699
+      },
+      "frame_age_under_50ms_share": 0.984,
+      "capture": {
+        "count": 122,
+        "mean_ms": 2.363,
+        "median_ms": 1.083,
+        "p95_ms": 2.621,
+        "max_ms": 53.535
+      },
+      "encode": {
+        "count": 122,
+        "mean_ms": 2.342,
+        "median_ms": 0.86,
+        "p95_ms": 2.85,
+        "max_ms": 97.15
+      },
+      "phases": {
+        "tile": 122
+      }
+    },
+    "layout_move_requested": true,
+    "editor_expected": "Phoenix direct transport proof. The quick brown fox 0123456789. ",
+    "stale_generation_refused": true,
+    "audio_observation": {
+      "received": true,
+      "pcm_bytes": 16000,
+      "push_to_receive_ms": 1.106
+    },
+    "transcript_observation_received": true,
+    "tasks": {
+      "steps": [
+        {
+          "task": "photoshop_select",
+          "action": "click",
+          "decision_ms": 0.001,
+          "transport_round_trip_ms": 153.915,
+          "executor_elapsed_ms": 63.571,
+          "verified": true,
+          "settle_waited_ms": 89.494,
+          "settle_polls": 5,
+          "observed_frame_age_ms": 2.562
+        },
+        {
+          "task": "photoshop_remove_loading_settle",
+          "action": "click",
+          "decision_ms": 0.002,
+          "transport_round_trip_ms": 1000.965,
+          "executor_elapsed_ms": 29.442,
+          "verified": true,
+          "settle_waited_ms": 969.703,
+          "settle_polls": 38,
+          "observed_frame_age_ms": 2.912
+        },
+        {
+          "task": "photoshop_save_after_layout_change",
+          "action": "click",
+          "decision_ms": 0.002,
+          "transport_round_trip_ms": 196.193,
+          "executor_elapsed_ms": 41.931,
+          "verified": true,
+          "settle_waited_ms": 153.418,
+          "settle_polls": 5,
+          "observed_frame_age_ms": 2.686
+        },
+        {
+          "task": "dialog_save_confirm",
+          "action": "click",
+          "decision_ms": 0.004,
+          "transport_round_trip_ms": 287.202,
+          "executor_elapsed_ms": 87.793,
+          "verified": true,
+          "settle_waited_ms": 182.649,
+          "settle_polls": 6,
+          "observed_frame_age_ms": 5.646
+        },
+        {
+          "task": "editor_focus",
+          "action": "click",
+          "decision_ms": 0.001,
+          "transport_round_trip_ms": 35.11,
+          "executor_elapsed_ms": 33.166,
+          "verified": true,
+          "settle_waited_ms": null,
+          "settle_polls": null,
+          "observed_frame_age_ms": 7.709
+        },
+        {
+          "task": "editor_type",
+          "action": "type_text",
+          "decision_ms": 0.001,
+          "transport_round_trip_ms": 17.449,
+          "executor_elapsed_ms": 15.216,
+          "verified": true,
+          "settle_waited_ms": null,
+          "settle_polls": null,
+          "observed_frame_age_ms": 3.593
+        },
+        {
+          "task": "file_list_select",
+          "action": "click",
+          "decision_ms": 0.001,
+          "transport_round_trip_ms": 70.416,
+          "executor_elapsed_ms": 69.767,
+          "verified": true,
+          "settle_waited_ms": null,
+          "settle_polls": null,
+          "observed_frame_age_ms": 3.593
+        },
+        {
+          "task": "terminal_focus",
+          "action": "click",
+          "decision_ms": 0.001,
+          "transport_round_trip_ms": 76.649,
+          "executor_elapsed_ms": 75.802,
+          "verified": true,
+          "settle_waited_ms": null,
+          "settle_polls": null,
+          "observed_frame_age_ms": 2.338
+        },
+        {
+          "task": "terminal_type",
+          "action": "type_text",
+          "decision_ms": 0.001,
+          "transport_round_trip_ms": 10.674,
+          "executor_elapsed_ms": 10.148,
+          "verified": true,
+          "settle_waited_ms": null,
+          "settle_polls": null,
+          "observed_frame_age_ms": 56.0
+        },
+        {
+          "task": "superseded_task",
+          "action": "click",
+          "decision_ms": 0.001,
+          "transport_round_trip_ms": 94.561,
+          "executor_elapsed_ms": 89.375,
+          "verified": true,
+          "settle_waited_ms": null,
+          "settle_polls": null,
+          "observed_frame_age_ms": 2.81
+        }
+      ],
+      "task_wall_seconds": 2.761,
+      "verified_steps": 10,
+      "total_steps": 10,
+      "round_trip": {
+        "count": 10,
+        "mean_ms": 194.313,
+        "median_ms": 85.605,
+        "p95_ms": 1000.965,
+        "max_ms": 1000.965
+      },
+      "decision": {
+        "count": 10,
+        "mean_ms": 0.002,
+        "median_ms": 0.001,
+        "p95_ms": 0.004,
+        "max_ms": 0.004
+      }
+    },
+    "click_rate_integrated": {
+      "attempted": 120,
+      "received": 120,
+      "seconds": 4.987,
+      "verified_clicks_per_minute": 1443.6
+    },
+    "keyboard_integrated": {
+      "chars": 1000,
+      "submit_seconds": 0.094,
+      "expected_suffix": "tuvwxyz. Phoenix keyboard direct transport 0123456789 abcdef"
+    },
+    "done": true,
+    "context_frame_loop": {
+      "frames": 30,
+      "frames_per_second": 73.49,
+      "frame_age": {
+        "count": 30,
+        "mean_ms": 9.454,
+        "median_ms": 2.54,
+        "p95_ms": 58.12,
+        "max_ms": 62.44
+      },
+      "encode": {
+        "count": 30,
+        "mean_ms": 1.123,
+        "median_ms": 0.85,
+        "p95_ms": 2.8,
+        "max_ms": 5.67
+      },
+      "width": 960
+    }
+  },
+  "errors": [],
+  "editor_text_exact_suffix": true,
+  "editor_contains_task_text": true,
+  "file_selected": "photo.png",
+  "terminal_entry": "echo phoenix direct",
+  "final_status": "Saved transparent image",
+  "transport_state": {
+    "transport": "direct binary streaming",
+    "host": "127.0.0.1",
+    "port": 45927,
+    "connected": true,
+    "screen_queue_dropped_stale": 37,
+    "audio_queue_dropped_stale": 0,
+    "metrics": {
+      "connections": 1,
+      "frames_sent": 534,
+      "frames_received": 155,
+      "bytes_sent": 1829859,
+      "bytes_received": 35999,
+      "screen_frames_sent": 244,
+      "audio_frames_sent": 1,
+      "actions_received": 133,
+      "interrupts_received": 1,
+      "last_rtt_ms": null
+    },
+    "session": {
+      "schema": "phoenix.agent/1",
+      "session_id": "pv_762de049517bb89f",
+      "agent_name": "Muse",
+      "authenticated": true,
+      "closed": false,
+      "generation": 1,
+      "current_task": "keyboard_rate",
+      "out_sequence": 268,
+      "in_sequence": 287,
+      "outbound_depth": 0,
+      "outbound_capacity": 256,
+      "dropped_observations": 0,
+      "actions_executed": 132,
+      "actions_failed": 1,
+      "interrupts": 1,
+      "reconnects": 0,
+      "heartbeat_alive": true,
+      "intelligence": "external agent",
+      "local_keyword_intelligence": false
+    }
+  },
+  "visual_stream_state": {
+    "sequence": 281,
+    "frames_captured": 0,
+    "frames_sent": 281,
+    "frames_deduplicated": 0,
+    "bytes_sent": 1724985,
+    "bytes_saved": 2329001415,
+    "full_frame_bytes": 0,
+    "context_profile": {
+      "width": 960,
+      "fps": 24.0,
+      "quality": 62
+    },
+    "adaptive_reason": "balanced start",
+    "encoder": {
+      "ffmpeg_present": true,
+      "hardware_available": [
+        "h264_nvenc",
+        "h264_qsv"
+      ],
+      "hardware_broken": [],
+      "last_encoder": "software",
+      "hardware_frames": 0,
+      "software_frames": 281,
+      "fallback": "software jpeg then png"
+    },
+    "buffer": {
+      "capacity": 4,
+      "buffered": 4,
+      "dropped_stale": 277,
+      "consumer_sequence": 0,
+      "latest_sequence": 281,
+      "lag": 281
+    },
+    "temporal": {
+      "phase": "transition",
+      "action_id": "type",
+      "marked_sequence": 273,
+      "timeline": [
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 269,
+          "at_epoch": 1797494893.8091805
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 269,
+          "at_epoch": 1797494893.8358734
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 269,
+          "at_epoch": 1797494893.8645017
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 269,
+          "at_epoch": 1797494893.8920233
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 269,
+          "at_epoch": 1797494893.9203098
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 269,
+          "at_epoch": 1797494893.9486382
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 269,
+          "at_epoch": 1797494894.0039213
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 269,
+          "at_epoch": 1797494894.0596714
+        },
+        {
+          "action_id": "click",
+          "phase": "transition",
+          "sequence": 270,
+          "at_epoch": 1797494894.0844004
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.0948079
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.1506996
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.1815355
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.2508488
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.2802835
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.3528552
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.3823369
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.435027
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.4814248
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.5074923
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.5354624
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.5646098
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.5926874
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.619689
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 271,
+          "at_epoch": 1797494894.6473787
+        },
+        {
+          "action_id": "click",
+          "phase": "transition",
+          "sequence": 272,
+          "at_epoch": 1797494894.6510177
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 273,
+          "at_epoch": 1797494894.6772156
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 273,
+          "at_epoch": 1797494894.7036226
+        },
+        {
+          "action_id": "click",
+          "phase": "before",
+          "sequence": 273,
+          "at_epoch": 1797494894.932907
+        },
+        {
+          "action_id": "type",
+          "phase": "before",
+          "sequence": 273,
+          "at_epoch": 1797494894.96161
+        },
+        {
+          "action_id": "type",
+          "phase": "transition",
+          "sequence": 274,
+          "at_epoch": 1797494894.9695673
+        }
+      ]
+    },
+    "reconnect": {
+      "attempts": 0,
+      "last_sequence": 0,
+      "gaps": []
+    },
+    "latest": {
+      "sequence": 281,
+      "captured_at_epoch": 1797494895.4372618,
+      "captured_monotonic_ns": 1417936855225,
+      "age_ms": 711.74,
+      "width": 480,
+      "height": 270,
+      "source_width": 1920,
+      "source_height": 1080,
+      "format": "jpeg",
+      "encoder": "software",
+      "bytes": 11325,
+      "sha256": "6e1325c63c3e1902de4f9eac6bc54636e1bc04b9813b32a417a4e0aca64047a4",
+      "changed": true,
+      "changed_regions": [
+        {
+          "left": 960,
+          "top": 540,
+          "right": 1440,
+          "bottom": 810,
+          "width": 480,
+          "height": 270
+        }
+      ],
+      "phase": "tile",
+      "action_id": "type",
+      "privacy_redactions": 0,
+      "encode_ms": 1.89,
+      "crop": {
+        "left": 960,
+        "top": 540,
+        "right": 1440,
+        "bottom": 810,
+        "width": 480,
+        "height": 270
+      },
+      "capture_method": "MIT SHM XShmGetImage",
+      "capture_ms": 1.414,
+      "damage_regions": [
+        {
+          "x": 917,
+          "y": 502,
+          "width": 340,
+          "height": 68
+        }
+      ]
+    },
+    "transport": "continuous context stream plus crop on demand"
+  }
+}

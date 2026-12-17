@@ -6,22 +6,35 @@ Phoenix Vision is Windows computer use software built from the OpenAI computer u
 
 Phoenix Vision speed is measured in public with proof files in this repository. The numbers below come from the Linux proof runs recorded in [PROOF_4_5_0.json](PROOF_4_5_0.json), [PROOF_4_4_0.json](PROOF_4_4_0.json), [PROOF_LINUX_SPEED.json](PROOF_LINUX_SPEED.json), [PROOF_4_2_0.json](PROOF_4_2_0.json) and [PROOF_4_1_0.json](PROOF_4_1_0.json). [BENCHMARK.md](BENCHMARK.md) keeps the wider benchmark notes and targets.
 
-### Latest measured results, version 4.5.0
+### Latest measured results, version 4.6.0
+
+Direct binary Muse session transport, damage tile streaming, fast stride context downscale and settle aware verification. Proof file [PROOF_4_6_0.json](PROOF_4_6_0.json), release notes [RELEASE_NOTES_4_6_0.md](RELEASE_NOTES_4_6_0.md).
+
+| Area | Measured result | Proof detail |
+| --- | ---: | --- |
+| Live visual stream frame age | 8.779 milliseconds mean, 3.968 median, 18.705 p95 | 122 frames through direct transport, 98.4 percent under 50 milliseconds, one throttling spike 368.699 recorded |
+| Live visual stream rate | 24.28 frames a second | Animated damage, tile packets only, capture mean 2.363 milliseconds, encode mean 2.342 milliseconds |
+| Context frame loop | 73.49 frames a second | 960 wide large damage path, frame age mean 9.454 milliseconds, encode mean 1.123 milliseconds |
+| Transport ping round trip | About 0.06 milliseconds median | Loopback binary framing, no HTTP polling, no base64 image turns |
+| Audio observation push | 1.106 milliseconds | 16000 PCM bytes push to receive through the same connection |
+| OSWorld style tasks | 10 of 10 steps verified, 2.761 seconds wall | Photoshop shape, loading settle, layout change, dialog, editor, file list, terminal, supersede, stale generation refused |
+| Loading settle verification | Waited 969.703 milliseconds, 38 polls, then verified | Loading state waited out instead of misjudged as failure |
+| Mouse through full loop | 1443.6 verified clicks a minute | 120 attempted, 120 received, fastest action speed, transport and verification included |
+| Keyboard through full loop | 1000 characters in 0.094 seconds | Exact suffix receipt verified in the editor |
+| Test suite | 119 tests passed, 1 skipped | Includes direct transport, tile damage, fast downscale and settle tests |
+
+Version 4.5.0 results below remain for comparison. Live stream was 11.4 frames a second with frame age mean 78.01 milliseconds. Version 4.6.0 live stream is 24.28 frames a second with frame age mean 8.779 milliseconds on the same throttled proof machine.
 
 | Area | Measured result | Proof detail |
 | --- | ---: | --- |
 | Mouse verified clicks | 2510.2 clicks a minute | 120 attempted, 120 received, mean 23.9 milliseconds a click |
 | Keyboard injection | 18713 characters a second | 1000 characters into a real text editor |
 | Keyboard received exact | 5371 characters a second | End to end receipt matched the sent text exactly |
-| Keyboard best same session trial | 36201 characters a second injection | 1000 characters exact in a text widget |
 | Live video stream | 11.4 frames a second | 90 frames and 90 packets in 7.919 seconds, resize and JPEG encode included |
 | XShm capture | 7.746 milliseconds mean | Maximum 59.566 milliseconds in the live stream loop |
 | Frame age | 78.01 milliseconds mean | Maximum 182.33 milliseconds in the live stream loop |
-| XShm crop capture | 0.426 milliseconds mean in proof file | 480 by 320 crop. The release run recorded 1.363 milliseconds |
 | Quiet screen deduplication | 20 of 20 | Empty XDamage meant no encode for quiet frames |
-| Stream bytes sent | 626348 bytes | 911757652 bytes saved against full frame transport in the proof calculation |
-| Audio pipeline | 2938 chunks a second in proof file | 5000 PCM chunks. The release run recorded 3137 chunks a second |
-| Long capture loop | 1500 frames | Resident memory 89.3 megabytes before and 89.3 megabytes after in proof file, two cached shared segments |
+| Long capture loop | 1500 frames | Resident memory flat, two cached shared segments |
 | Test suite | 110 tests passed | Includes XShm and XDamage tests |
 
 ### Mouse, drag, scroll, scheduler and interrupt
@@ -90,6 +103,7 @@ Environment for the Linux numbers was a Linux virtual machine with Xvfb virtual 
 Run from the repository root on a Linux X11 session or virtual display for the native Linux proof. Windows proof still needs a Windows PC run with Zenas approval.
 
 ```text
+python3 tests/proof_direct_transport.py
 python3 tests/proof_xshm_xdamage.py
 python3 tests/proof_stream_audio.py
 python3 tests/proof_concurrent.py

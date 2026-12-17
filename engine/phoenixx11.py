@@ -467,11 +467,16 @@ class X11Backend:
         return self._native
 
     def _guarded(self, fn):
-        try:
-            return fn()
-        except Exception:
-            self._recover()
-            return fn()
+        # One Xlib connection, many threads: capture producer,
+        # executor and verifier run concurrently by design. Every
+        # connection use serialises on this reentrant lock, or
+        # concurrent requests corrupt each other and hang.
+        with self.lock:
+            try:
+                return fn()
+            except Exception:
+                self._recover()
+                return fn()
 
     def configure(self, settings: Dict[str, Any]) -> Dict[str, Any]:
         speed = str(settings.get("action_speed", self.action_speed)).lower()
@@ -648,11 +653,12 @@ class X11Backend:
         # and callers sync once at the end of an action when the
         # result must be visible before verification reads the screen.
         from Xlib.ext import xtest
-        xtest.fake_input(self.conn, event_type, detail, x=x, y=y)
-        if sync:
-            self.conn.sync()
-        else:
-            self.conn.flush()
+        with self.lock:
+            xtest.fake_input(self.conn, event_type, detail, x=x, y=y)
+            if sync:
+                self.conn.sync()
+            else:
+                self.conn.flush()
 
     def cursor(self) -> Tuple[int, int]:
         pointer = self._guarded(lambda: self.root.query_pointer())
@@ -853,7 +859,7 @@ class X11Backend:
                 continue
         return ""
 
-    def windows(self) -> List[Dict[str, Any]]:
+    def _windows_locked(self) -> List[Dict[str, Any]]:
         out = []
         try:
             prop = self.root.get_full_property(
@@ -881,7 +887,7 @@ class X11Backend:
                 continue
         return out
 
-    def active_window(self) -> Dict[str, Any]:
+    def _active_window_locked(self) -> Dict[str, Any]:
         try:
             prop = self.root.get_full_property(
                 self._atom("_NET_ACTIVE_WINDOW"), 0)
@@ -897,7 +903,7 @@ class X11Backend:
         except Exception:
             return {"id": 0, "title": ""}
 
-    def focus_window(self, title: str) -> Dict[str, Any]:
+    def _focus_window_locked(self, title: str) -> Dict[str, Any]:
         needle = title.lower()
         # Stacking order: later windows sit on top. Focus the topmost
         # match, wrapper windows with the same title sit below clients.
@@ -916,6 +922,18 @@ class X11Backend:
                 self.conn.sync()
                 return {"ok": True, "focused": win_info}
         raise RuntimeError("window not found: " + title)
+
+    def windows(self) -> List[Dict[str, Any]]:
+        with self.lock:
+            return self._windows_locked()
+
+    def active_window(self) -> Dict[str, Any]:
+        with self.lock:
+            return self._active_window_locked()
+
+    def focus_window(self, title: str) -> Dict[str, Any]:
+        with self.lock:
+            return self._focus_window_locked(title)
 
     def elements(self) -> List[Dict[str, Any]]:
         # X11 has no universal element tree. Windows are the honest unit.

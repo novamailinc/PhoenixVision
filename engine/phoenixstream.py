@@ -56,6 +56,17 @@ def encode_png_rgba(width: int, height: int, rgba: bytes) -> bytes:
 
 def resize_rgba(width: int, height: int, rgba: bytes, max_width: int,
                 pixel_format: str = "RGBA") -> Tuple[int, int, bytes]:
+    """Downscale for the context stream at wire speed.
+
+    Integer factor stride sampling through numpy measured about ten
+    times faster than a resampling resize on the proof machine, and
+    frame age is the product. The context stream carries general
+    understanding only. Precision sight always comes from native
+    resolution crops and damage tiles, never from this downscale,
+    so stride sampling loses nothing the agent acts on. Non integer
+    ratios fall back to BOX averaging, which measured far faster
+    than BILINEAR for downscale and averages honestly.
+    """
     if max_width <= 0 or width <= max_width:
         if pixel_format == "BGRA":
             # Same size still needs channel order fixed for encoders.
@@ -64,6 +75,20 @@ def resize_rgba(width: int, height: int, rgba: bytes, max_width: int,
             return width, height, Image.frombytes(
                 "RGBA", (width, height), rgba, "raw", "BGRA").tobytes()
         return width, height, rgba
+    factor = -(-width // max_width)  # ceil
+    if factor >= 2 and width / factor >= max_width * 0.7:
+        try:
+            import numpy as np
+
+            frame = np.frombuffer(rgba, dtype=np.uint8).reshape(
+                height, width, 4)
+            small = frame[::factor, ::factor]
+            if pixel_format == "BGRA":
+                small = small[:, :, [2, 1, 0, 3]]
+            small = np.ascontiguousarray(small)
+            return small.shape[1], small.shape[0], small.tobytes()
+        except Exception:
+            pass
     try:
         from PIL import Image
 
@@ -74,7 +99,7 @@ def resize_rgba(width: int, height: int, rgba: bytes, max_width: int,
         else:
             image = Image.frombytes("RGBA", (width, height), rgba)
         new_height = max(1, round(height * max_width / width))
-        image = image.resize((max_width, new_height), Image.Resampling.BILINEAR)
+        image = image.resize((max_width, new_height), Image.Resampling.BOX)
         return image.size[0], image.size[1], image.tobytes()
     except Exception:
         new_width = max_width
@@ -272,13 +297,15 @@ class AdaptiveController:
     stream does not oscillate.
     """
 
+    # Widths favour integer stride factors from common screens so
+    # the fast downscale path applies and frame age stays low.
     LADDER = (
-        AdaptiveProfile(640, 8.0, 55),
-        AdaptiveProfile(800, 10.0, 62),
-        AdaptiveProfile(960, 15.0, 68),
-        AdaptiveProfile(1280, 20.0, 74),
-        AdaptiveProfile(1600, 24.0, 80),
-        AdaptiveProfile(1920, 30.0, 85),
+        AdaptiveProfile(480, 10.0, 52),
+        AdaptiveProfile(640, 15.0, 58),
+        AdaptiveProfile(960, 24.0, 62),
+        AdaptiveProfile(960, 30.0, 68),
+        AdaptiveProfile(1280, 30.0, 72),
+        AdaptiveProfile(1920, 30.0, 80),
     )
 
     def __init__(self, start_index: int = 2) -> None:
@@ -292,8 +319,10 @@ class AdaptiveController:
         return self.LADDER[self.index]
 
     def observe(self, encode_ms: float, frame_bytes: int, consumer_lag: int, age_ms: float) -> Dict[str, Any]:
-        pressure = age_ms > 220 or consumer_lag >= 3 or encode_ms > 60
-        headroom = age_ms < 70 and consumer_lag == 0 and encode_ms < 25
+        # Frame age target is under 50 milliseconds. Pressure starts
+        # at the target, not hundreds of milliseconds past it.
+        pressure = age_ms > 50 or consumer_lag >= 2 or encode_ms > 35
+        headroom = age_ms < 35 and consumer_lag == 0 and encode_ms < 20
         if pressure and self.index > 0:
             self.index -= 1
             self.adjustments += 1
@@ -351,6 +380,7 @@ class FramePacket:
         return {
             "sequence": self.sequence,
             "captured_at_epoch": self.captured_epoch,
+            "captured_monotonic_ns": int(self.captured_monotonic * 1e9),
             "age_ms": self.age_ms(),
             "width": self.width,
             "height": self.height,
@@ -580,6 +610,7 @@ class VisualStreamEngine:
         self.bytes_saved = 0
         self.full_frame_bytes = 0
         self.last_packet: Optional[FramePacket] = None
+        self.last_damage_coverage = 0.0
         self.lock = threading.RLock()
 
     def ingest(
@@ -803,6 +834,121 @@ class VisualStreamEngine:
             self.bytes_sent += len(data)
             self.buffer.put(packet)
             return packet
+
+    def ingest_damage_tiles(
+        self,
+        origin_x: int,
+        origin_y: int,
+        width: int,
+        height: int,
+        rgba: bytes,
+        damage_regions: Sequence[Dict[str, int]],
+        rectangles: Sequence[Dict[str, int]] = (),
+        quality: int = 80,
+        tile_width: int = 480,
+        tile_height: int = 270,
+        capture_method: str = "",
+        capture_ms: float = 0.0,
+        captured_monotonic: Optional[float] = None,
+        captured_epoch: Optional[float] = None,
+        pixel_format: str = "RGBA",
+    ) -> List[FramePacket]:
+        """Encode only damaged tiles at native resolution.
+
+        A small change, a button hover, a typed character, a spinner,
+        must not pay full frame resize and encode. Damage rectangles
+        snap outward to a tile grid, each damaged tile encodes alone
+        in about two milliseconds on the proof machine, and the
+        agent composites tiles over the last context frame. When
+        damage covers most of the screen the caller should send one
+        context frame instead, and this method says so by returning
+        an empty list with the coverage recorded in state.
+        """
+        if len(rgba) != width * height * 4:
+            raise ValueError("RGBA buffer has the wrong size")
+        if captured_monotonic is None:
+            captured_monotonic = time.monotonic()
+        if captured_epoch is None:
+            captured_epoch = time.time()
+        tiles: Dict[Tuple[int, int], Dict[str, int]] = {}
+        covered = 0
+        for rect in damage_regions:
+            left = max(0, int(rect.get("x", rect.get("left", 0))) - origin_x)
+            top = max(0, int(rect.get("y", rect.get("top", 0))) - origin_y)
+            rect_w = int(rect.get("width", int(rect.get("right", left)) - left))
+            rect_h = int(rect.get("height", int(rect.get("bottom", top)) - top))
+            right = min(width, left + max(0, rect_w))
+            bottom = min(height, top + max(0, rect_h))
+            if right <= left or bottom <= top:
+                continue
+            covered += (right - left) * (bottom - top)
+            for ty in range(top // tile_height, (bottom - 1) // tile_height + 1):
+                for tx in range(left // tile_width, (right - 1) // tile_width + 1):
+                    tile_left = tx * tile_width
+                    tile_top = ty * tile_height
+                    tiles[(tx, ty)] = {
+                        "left": origin_x + tile_left,
+                        "top": origin_y + tile_top,
+                        "right": origin_x + min(width, tile_left + tile_width),
+                        "bottom": origin_y + min(height, tile_top + tile_height),
+                        "width": min(width, tile_left + tile_width) - tile_left,
+                        "height": min(height, tile_top + tile_height) - tile_top,
+                    }
+        coverage = covered / float(width * height) if width and height else 0.0
+        self.last_damage_coverage = round(coverage, 4)
+        if not tiles or coverage > 0.6 or len(tiles) > 12:
+            return []
+        redacted, redactions = redact_rgba(
+            origin_x, origin_y, width, height, rgba, rectangles)
+        packets: List[FramePacket] = []
+        for tile in tiles.values():
+            left = tile["left"] - origin_x
+            top = tile["top"] - origin_y
+            try:
+                import numpy as np
+
+                frame = np.frombuffer(redacted, dtype=np.uint8).reshape(
+                    height, width, 4)
+                piece = frame[top:top + tile["height"],
+                              left:left + tile["width"]]
+                if pixel_format == "BGRA":
+                    piece = piece[:, :, [2, 1, 0, 3]]
+                tile_rgba = np.ascontiguousarray(piece).tobytes()
+            except Exception:
+                rows = []
+                for y in range(top, top + tile["height"]):
+                    start = (y * width + left) * 4
+                    rows.append(redacted[start:start + tile["width"] * 4])
+                tile_rgba = b"".join(rows)
+            encode_started = time.monotonic()
+            data, image_format, encoder_name = self.encoder.encode(
+                tile["width"], tile["height"], tile_rgba, quality,
+                prefer_hardware=False)
+            encode_ms = round((time.monotonic() - encode_started) * 1000, 2)
+            with self.lock:
+                self.sequence += 1
+                phase, action_id = self.temporal.classify(self.sequence, True)
+                packet = FramePacket(
+                    sequence=self.sequence,
+                    captured_monotonic=captured_monotonic,
+                    captured_epoch=captured_epoch,
+                    width=tile["width"], height=tile["height"],
+                    source_width=width, source_height=height,
+                    image_format=image_format, encoder=encoder_name,
+                    data=data, sha256=hashlib.sha256(data).hexdigest(),
+                    changed=True, regions=[dict(tile)], phase="tile",
+                    action_id=action_id, redactions=redactions,
+                    encode_ms=encode_ms, crop=dict(tile),
+                    capture_method=capture_method, capture_ms=capture_ms,
+                    damage_regions=[dict(r) for r in damage_regions],
+                )
+                self.frames_sent += 1
+                self.bytes_sent += len(data)
+                self.bytes_saved += max(0, len(rgba) - len(data))
+                self.last_packet = packet
+                self.buffer.put(packet)
+                packets.append(packet)
+        return packets
 
     def mark_action(self, action_id: str) -> Dict[str, Any]:
         return self.temporal.mark(action_id, self.sequence)

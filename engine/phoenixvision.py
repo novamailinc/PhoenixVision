@@ -39,7 +39,8 @@ try:
     from phoenixaudio import MicrophoneCapture, StreamedAudioEngine, acoustic_features_pcm16
     from phoenixconcurrent import ConcurrentController, ConcurrentRuntime
     from phoenixcontroller import PersistentController, check_for_update, relay_health
-    from phoenixagent import AgentSession, ProtocolError as AgentProtocolError
+    from phoenixagent import AgentSession, ProtocolError as AgentProtocolError, wait_for_settle
+    from phoenixtransport import DirectTransportServer
 except Exception:  # pragma: no cover
     VisualStreamEngine = None  # type: ignore
     StreamedAudioEngine = None  # type: ignore
@@ -54,9 +55,11 @@ except Exception:  # pragma: no cover
     crop_point_to_screen = None  # type: ignore
     AgentSession = None  # type: ignore
     AgentProtocolError = Exception  # type: ignore
+    wait_for_settle = None  # type: ignore
+    DirectTransportServer = None  # type: ignore
 
 
-VERSION = "4.5.0"
+VERSION = "4.6.0"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -1752,9 +1755,9 @@ class BridgeState:
             "voice_muted": False,
             "custom_instructions": "",
             "frame_pump_fps": 12,
-            "stream_fps": 15,
+            "stream_fps": 24,
             "stream_width": 1280,
-            "stream_quality": 72,
+            "stream_quality": 62,
             "stream_delta": True,
             "voice_chunk_seconds": 2.5,
             "full_takeover": False,
@@ -1763,7 +1766,7 @@ class BridgeState:
             "prefer_hardware_encoder": False,
             "audio_mode": "guide",
             "require_wake": False,
-            "max_frame_age_ms": 750,
+            "max_frame_age_ms": 200,
         }
     )
     latest_frame_png: bytes = b""
@@ -1790,6 +1793,8 @@ class BridgeState:
     concurrent_controller: Any = None
     published_controller: Any = None
     agent_session: Any = None
+    transport_server: Any = None
+    transport_thread: Optional[threading.Thread] = None
     browser_profile_dir: Optional[Path] = None
     lock: threading.RLock = field(default_factory=threading.RLock)
 
@@ -3845,6 +3850,23 @@ class BridgeState:
                 return self.perform(payload)
 
             def verifier(action: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
+                expect_label = str(action.get("expect_label", "")).strip()
+                if expect_label and wait_for_settle is not None:
+                    def check() -> Dict[str, Any]:
+                        labels = [str(item.get("name", ""))
+                                  for item in self.backend.elements()
+                                  if item.get("name")]
+                        active = self.backend.active_window() or {}
+                        if active.get("title"):
+                            labels.append(str(active["title"]))
+                        return {"labels": labels,
+                                "signature": tuple(sorted(labels))}
+                    settled = wait_for_settle(
+                        check, expect_label=expect_label,
+                        timeout_s=float(action.get("verify_timeout_s", 3.0)))
+                    settled["cursor"] = {"x": self.backend.cursor()[0],
+                                         "y": self.backend.cursor()[1]}
+                    return settled
                 cursor = self.backend.cursor()
                 expected = None
                 if action["type"] in ("move", "click", "double_click", "scroll"):
@@ -3873,6 +3895,90 @@ class BridgeState:
             return {"ok": False, "error": {"code": exc.code, "message": exc.message},
                     "session": session.state()}
         return {"ok": True, "messages": replies, "session": session.state()}
+
+    def start_transport(self, host: str = "127.0.0.1",
+                        port: int = 8767) -> Dict[str, Any]:
+        """Direct binary streaming session beside the HTTP bridge.
+
+        Observations push to Muse the moment they exist. Small
+        damage sends native tiles only. Large damage sends one
+        context frame. Quiet screens send nothing. Actions,
+        acknowledgements, verification, interrupt and supersede
+        ride the same persistent connection with no polling and
+        no base64 image turns.
+        """
+        if DirectTransportServer is None:
+            raise RuntimeError("direct transport module unavailable")
+        if self.transport_server is not None:
+            return self.transport_server.state()
+        server = DirectTransportServer(self.agent(), host=host, port=port)
+        result = server.start()
+        self.transport_server = server
+
+        def producer() -> None:
+            while self.transport_server is server:
+                if not server.state()["connected"]:
+                    time.sleep(0.05)
+                    continue
+                started = time.perf_counter()
+                try:
+                    self._push_transport_screen(server)
+                except Exception:
+                    time.sleep(0.05)
+                fps = float(self.settings.get("stream_fps", 24))
+                elapsed = time.perf_counter() - started
+                time.sleep(max(0.001, 1.0 / max(1.0, fps) - elapsed))
+
+        self.transport_thread = threading.Thread(target=producer,
+                                                 daemon=True)
+        self.transport_thread.start()
+        return result
+
+    def _push_transport_screen(self, server: Any) -> None:
+        capture_frame = getattr(self.backend, "capture_frame", None)
+        if callable(capture_frame) and self.visual_engine is not None:
+            frame = capture_frame()
+            info = frame["info"]
+            damage = frame.get("damage_regions")
+            if damage:
+                tiles = self.visual_engine.ingest_damage_tiles(
+                    info.origin_x, info.origin_y, info.width, info.height,
+                    frame["pixels"], damage,
+                    rectangles=self._privacy_rectangles(info),
+                    capture_method=str(frame.get("capture_method", "")),
+                    capture_ms=float(frame.get("capture_ms", 0.0)),
+                    captured_monotonic=float(frame["captured_monotonic"]),
+                    captured_epoch=float(frame["captured_epoch"]),
+                    pixel_format=str(frame.get("pixel_format", "RGBA")),
+                )
+                if tiles:
+                    for tile in tiles:
+                        server.push_screen(tile.metadata(), tile.data)
+                    return
+                # Damage covered most of the screen. One context
+                # frame from this same capture, never a recapture
+                # whose damage was already drained.
+                packet = self.visual_engine.ingest(
+                    info.origin_x, info.origin_y, info.width, info.height,
+                    frame["pixels"],
+                    rectangles=self._privacy_rectangles(info),
+                    context_width=int(self.settings.get("context_width", 960)),
+                    quality=int(self.settings.get("stream_quality", 62)),
+                    force=True, damage_regions=damage,
+                    capture_method=str(frame.get("capture_method", "")),
+                    capture_ms=float(frame.get("capture_ms", 0.0)),
+                    captured_monotonic=float(frame["captured_monotonic"]),
+                    captured_epoch=float(frame["captured_epoch"]),
+                    pixel_format=str(frame.get("pixel_format", "RGBA")),
+                )
+                if packet is not None:
+                    server.push_screen(packet.metadata(), packet.data)
+                return
+            elif damage is not None and not damage:
+                return  # quiet screen, no encode, no bytes
+        packet = self.visual_context_packet(force=False)
+        if packet is not None:
+            server.push_screen(packet.metadata(), packet.data)
 
     def perform_batch(self, actions: Any) -> Dict[str, Any]:
         if not isinstance(actions, list) or not actions:
@@ -4107,7 +4213,7 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                         except (BrokenPipeError, ConnectionResetError):
                             break
                 elif parsed.path == "/agent/state":
-                    self._send_json(200, {"ok": True, "session": state.agent().state()})
+                    self._send_json(200, {"ok": True, "session": state.agent().state(), "transport": state.transport_server.state() if state.transport_server else None})
                 elif parsed.path == "/agent/outbound":
                     session = state.agent()
                     self._send_json(200, {"ok": True,
@@ -4443,6 +4549,15 @@ def serve(args: argparse.Namespace) -> int:
             ),
             flush=True,
         )
+    transport = None
+    if getattr(args, "transport_port", 0):
+        try:
+            transport = state.start_transport(
+                host=args.host[0] if args.host else "127.0.0.1",
+                port=args.transport_port)
+            print(json.dumps({"ok": True, "transport": transport}), flush=True)
+        except Exception as exc:
+            print(json.dumps({"ok": False, "transport_error": str(exc)}), flush=True)
     state.audit("started", {"backend": backend.name, "hosts": args.host, "port": args.port})
     try:
         while True:
@@ -4453,6 +4568,9 @@ def serve(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         state.disarm("server interrupted")
     finally:
+        if state.transport_server is not None:
+            state.transport_server.stop()
+            state.transport_server = None
         for server in servers:
             server.shutdown()
             server.server_close()
@@ -4829,6 +4947,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument("--backend", choices=("auto", "windows", "pyautogui"), default="auto", help="real desktop backend only, auto tries PyAutoGui then native Windows")
     serve_parser.add_argument("--host", action="append", default=[])
     serve_parser.add_argument("--port", type=int, default=8765)
+    serve_parser.add_argument("--transport-port", type=int, default=8767)
     serve_parser.add_argument("--token")
     serve_parser.add_argument("--token-file")
     serve_parser.add_argument("--audit")

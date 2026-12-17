@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-VERSION = "4.4.0"
+VERSION = "4.6.0"
 CURSOR_STATES = ("idle", "listening", "thinking", "working", "paused", "error", "done")
 PRIORITIES = {"stop": 0, "correction": 1, "user": 2, "background": 3}
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/novamailinc/PhoenixVision/main/version.json"
@@ -435,11 +435,20 @@ def check_for_update(
     except Exception as exc:
         return {"ok": False, "current": current, "error": str(exc), "update_available": False}
     latest = str(manifest.get("version", "")).strip()
+
+    def version_key(value: str) -> tuple:
+        parts = []
+        for piece in value.split("."):
+            digits = "".join(ch for ch in piece if ch.isdigit())
+            parts.append(int(digits) if digits else 0)
+        return tuple(parts)
+
     return {
         "ok": bool(latest),
         "current": current,
         "latest": latest,
-        "update_available": bool(latest and latest != current),
+        "update_available": bool(
+            latest and version_key(latest) > version_key(current)),
         "download_url": manifest.get("download_url", ""),
         "notes": manifest.get("notes", ""),
         "install_requires_consent": True,

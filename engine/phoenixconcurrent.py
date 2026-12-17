@@ -619,12 +619,18 @@ class Observer:
                 verification.saw_transition = True
             expected = [label.lower() for label in verification.proposal.expected_labels]
             forbidden = [label.lower() for label in verification.proposal.forbidden_labels]
-            if expected and all(label in labels for label in expected) and not any(label in labels for label in forbidden):
+            loading = any("loading" in label or "please wait" in label
+                          for label in labels)
+            if expected and not loading and all(label in labels for label in expected) and not any(label in labels for label in forbidden):
                 outcomes.append(self._finish(key, verification, "verified", "expected state visible"))
             elif forbidden and any(label in labels for label in forbidden) and monotonic_ms() >= verification.deadline_monotonic_ms:
                 outcomes.append(self._finish(key, verification, "failed", "forbidden state still visible"))
             elif not expected and verification.saw_transition and phase in ("result", "live"):
                 outcomes.append(self._finish(key, verification, "verified", "screen transition observed"))
+        # Deadlines expire even while frames keep flowing. Checking
+        # only on queue timeout meant a busy screen starved expiry
+        # and corrections never fired.
+        outcomes.extend(self.expire())
         return outcomes
 
     def expire(self) -> List[Dict[str, Any]]:
@@ -1395,7 +1401,7 @@ class ConcurrentRuntime:
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
-                "version": "4.4.0",
+                "version": "4.6.0",
                 "running": self.running,
                 "generation": self.generation,
                 "mode": self.safety.mode,
@@ -1429,7 +1435,7 @@ class ConcurrentRuntime:
         latencies = self.metrics["action_latency_ms"]
         return {
             "ok": True,
-            "version": "4.4.0",
+            "version": "4.6.0",
             "running": self.running,
             "started_epoch": self.started_epoch,
             "workers": {
