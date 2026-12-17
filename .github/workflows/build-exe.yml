@@ -44,6 +44,6 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: phoenix-vision-latest
-          name: Phoenix Vision latest
+          tag_name: v4.9.0
+          name: Phoenix Vision 4.9.0 virtual cursor
           files: dist/PhoenixVision.exe
