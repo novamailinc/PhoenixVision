@@ -566,26 +566,46 @@ class X11Backend:
         frame, then shared memory capture reads current pixels.
         """
         info = self.screen_info()
+        # Drain, capture, drain again and union. Changes landing
+        # between the first drain and the capture are reported by
+        # the second drain; recapture so pixels and damage describe
+        # the same desktop state. Bounded rounds, and the stream
+        # shadow verification forces a full resync if any race
+        # still slips through, so correctness never rests on this
+        # loop alone.
         rects = self.damage_regions()
+        pixels = b""
+        pixel_format = "RGBA"
         started = time.perf_counter()
-        native = self._native_capture()
-        if native is not None and native.shm_ok:
-            try:
-                pixels = native.capture_bgra(0, 0, info.width, info.height)
-                self.capture_method = "MIT SHM XShmGetImage"
-                self._stamp_capture(started)
-                pixel_format = "BGRA"
-            except Exception as exc:
-                self._native_reason = str(exc)
-                native.shm_ok = False
-                native.shm_reason = str(exc)
+        for _round in range(3):
+            started = time.perf_counter()
+            native = self._native_capture()
+            if native is not None and native.shm_ok:
+                try:
+                    pixels = native.capture_bgra(0, 0, info.width, info.height)
+                    self.capture_method = "MIT SHM XShmGetImage"
+                    self._stamp_capture(started)
+                    pixel_format = "BGRA"
+                except Exception as exc:
+                    self._native_reason = str(exc)
+                    native.shm_ok = False
+                    native.shm_reason = str(exc)
+                    _, pixels = self.screenshot_region_rgba(
+                        0, 0, info.width, info.height)
+                    pixel_format = "RGBA"
+            else:
                 _, pixels = self.screenshot_region_rgba(
                     0, 0, info.width, info.height)
                 pixel_format = "RGBA"
-        else:
-            _, pixels = self.screenshot_region_rgba(
-                0, 0, info.width, info.height)
-            pixel_format = "RGBA"
+            if rects is None:
+                break
+            more = self.damage_regions()
+            if more is None:
+                rects = None
+                break
+            if not more:
+                break
+            rects = list(rects) + list(more)
         return {
             "info": info,
             "pixels": pixels,

@@ -19,9 +19,12 @@ sent monotonic nanoseconds 8 bytes, header length 4 bytes,
 payload length 4 bytes. Total 32 bytes after the two magic bytes
 are counted inside the struct below.
 
-Backpressure is latest sight wins. Screen and audio observation
-queues hold at most two frames and drop stale frames with a counter,
-so a slow consumer never builds seconds of old sight.
+Backpressure is latest sight wins, batch atomic for composite
+sight. Screen queue holds at most two batches. A tile batch is
+enqueued and dropped only as a whole, never tile by tile, and
+dropping any full or tile batch marks resync required so the
+producer sends a fresh full frame. A partially updated composite
+is therefore never published as a current observation.
 Acknowledgements, errors and verification results are never dropped.
 
 Muse is the intelligence. This transport only moves observations
@@ -62,10 +65,16 @@ TYPE_CODES = {
     "protocol_error": 16,
     "ping": 17,
     "pong": 18,
+    "resync_request": 19,
 }
 CODE_TYPES = {code: name for name, code in TYPE_CODES.items()}
 DROPPABLE_TYPES = ("screen_observation", "audio_observation",
                    "transcript_observation")
+try:
+    from phoenixstream import CompositeAssembler
+except Exception:  # pragma: no cover
+    CompositeAssembler = None  # type: ignore
+
 MAX_HEADER_BYTES = 65536
 MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
 
@@ -182,6 +191,9 @@ class DirectTransportServer:
         self._control_queue: deque = deque()
         self._control_condition = threading.Condition()
         self._screen_queue = _LatestQueue(2)
+        self._screen_resync_needed = False
+        self._screen_resync_reason = ""
+        self._screen_batches_dropped = 0
         self._audio_queue = _LatestQueue(2)
         self._out_sequence = 0
         self.metrics: Dict[str, Any] = {
@@ -270,13 +282,54 @@ class DirectTransportServer:
         return True
 
     def push_screen(self, metadata: Dict[str, Any], image: bytes) -> None:
-        """Push one screen frame as binary payload, latest wins."""
-        frame = encode_frame("screen_observation", self._next_sequence(),
-                             int(getattr(self.session, "generation", 0)),
-                             metadata, image)
-        self._screen_queue.put(frame)
+        self.push_screen_batch([(metadata, image)])
+
+    def push_screen_batch(self, packets: List[Tuple[Dict[str, Any], bytes]]) -> None:
+        """Push one screen batch atomically, latest wins.
+
+        Tile batches travel whole or not at all. If backpressure
+        drops a composite batch, resync is marked so the producer
+        replaces sight with a full frame instead of leaving the
+        consumer compositing over a gap.
+        """
+        frames = []
+        composite = False
+        for metadata, image in packets:
+            if metadata.get("frame_kind") in ("full", "tile"):
+                composite = True
+            frames.append(encode_frame(
+                "screen_observation", self._next_sequence(),
+                int(getattr(self.session, "generation", 0)),
+                metadata, image))
+        queue = self._screen_queue
+        with queue.condition:
+            queue.items.append((frames, composite))
+            while len(queue.items) > queue.capacity:
+                dropped_frames, dropped_composite = queue.items.popleft()
+                queue.dropped += len(dropped_frames)
+                self._screen_batches_dropped += 1
+                if dropped_composite:
+                    self._screen_resync_needed = True
+                    self._screen_resync_reason = (
+                        "composite batch dropped under backpressure")
+            queue.condition.notify_all()
         with self._control_condition:
             self._control_condition.notify_all()
+
+    def consume_resync_request(self) -> str:
+        """Producer poll: returns resync reason once, then clears."""
+        with self._lock:
+            if not self._screen_resync_needed:
+                return ""
+            reason = self._screen_resync_reason
+            self._screen_resync_needed = False
+            self._screen_resync_reason = ""
+            return reason
+
+    def request_screen_resync(self, reason: str) -> None:
+        with self._lock:
+            self._screen_resync_needed = True
+            self._screen_resync_reason = reason
 
     def push_audio(self, metadata: Dict[str, Any], pcm: bytes) -> None:
         frame = encode_frame("audio_observation", self._next_sequence(),
@@ -315,13 +368,18 @@ class DirectTransportServer:
                 if not self._send_raw(conn, item[1], item[0]):
                     return
                 sent_any = True
-            for queue, kind in ((self._screen_queue, "screen_observation"),
-                                (self._audio_queue, "audio_observation")):
-                frame = queue.get_nowait()
-                if frame is not None:
-                    if not self._send_raw(conn, frame, kind):
+            batch = self._screen_queue.get_nowait()
+            if batch is not None:
+                frames, _composite = batch
+                for frame in frames:
+                    if not self._send_raw(conn, frame, "screen_observation"):
                         return
-                    sent_any = True
+                sent_any = True
+            frame = self._audio_queue.get_nowait()
+            if frame is not None:
+                if not self._send_raw(conn, frame, "audio_observation"):
+                    return
+                sent_any = True
             if not sent_any:
                 with self._control_condition:
                     self._control_condition.wait(0.05)
@@ -345,6 +403,11 @@ class DirectTransportServer:
                                     b"")
                 self._send_raw(conn, pong, "pong")
                 continue
+            if kind == "resync_request":
+                self.request_screen_resync(str(
+                    (header.get("payload") or {}).get(
+                        "reason", "consumer composite invalid")))
+                continue
             if kind == "submit_action":
                 with self._lock:
                     self.metrics["actions_received"] += 1
@@ -352,10 +415,18 @@ class DirectTransportServer:
                 with self._lock:
                     self.metrics["interrupts_received"] += 1
                 # Stale sight dies with the old generation at once.
-                for queue in (self._screen_queue, self._audio_queue):
-                    with queue.condition:
-                        queue.dropped += len(queue.items)
-                        queue.items.clear()
+                with self._screen_queue.condition:
+                    if any(composite for _frames, composite
+                           in self._screen_queue.items):
+                        self.request_screen_resync(
+                            "composite sight dropped on interrupt")
+                    self._screen_queue.dropped += sum(
+                        len(frames) for frames, _c
+                        in self._screen_queue.items)
+                    self._screen_queue.items.clear()
+                with self._audio_queue.condition:
+                    self._audio_queue.dropped += len(self._audio_queue.items)
+                    self._audio_queue.items.clear()
             message = header if isinstance(header, dict) else {}
             message.setdefault("type", kind)
             try:
@@ -384,6 +455,8 @@ class DirectTransportServer:
                 "host": self.host, "port": self.port,
                 "connected": self._conn is not None,
                 "screen_queue_dropped_stale": self._screen_queue.dropped,
+                "screen_batches_dropped": self._screen_batches_dropped,
+                "screen_resync_needed": self._screen_resync_needed,
                 "audio_queue_dropped_stale": self._audio_queue.dropped,
                 "metrics": dict(self.metrics),
                 "session": self.session.state(),
@@ -419,6 +492,16 @@ class DirectTransportClient:
         self.audio_frames_received = 0
         self.transcripts: List[Dict[str, Any]] = []
         self._screen_condition = threading.Condition()
+        self.assembler = CompositeAssembler() if CompositeAssembler else None
+        self.latest_composite: Optional[Dict[str, Any]] = None
+        self._composite_condition = threading.Condition()
+        self._resync_requested_for = -1
+        # Handoff instrumentation. Stages inside this process are
+        # stamped here. Tool start, image injection and decision
+        # start live in the host agent and are stamped through
+        # mark_handoff so inference is measured separately from
+        # delivery overhead instead of blended into one number.
+        self.handoff_marks: Dict[str, int] = {}
         self._running = False
         self.welcome: Optional[Dict[str, Any]] = None
 
@@ -497,6 +580,43 @@ class DirectTransportClient:
                     self.latest_screen = frame
                     self.screen_frames_received += 1
                     self._screen_condition.notify_all()
+                if self.assembler is not None:
+                    result = self.assembler.feed(header, frame["payload"])
+                    frame["composite_result"] = result
+                    if result.get("status") == "published":
+                        ready_ns = time.monotonic_ns()
+                        self.handoff_marks = {
+                            "captured_ns": int(header.get(
+                                "captured_monotonic_ns", 0)),
+                            "transport_received_ns":
+                                frame["received_monotonic_ns"],
+                            "observation_ready_ns": ready_ns,
+                        }
+                        with self._composite_condition:
+                            self.latest_composite = {
+                                "metadata": dict(header),
+                                "image": self.assembler.image,
+                                "ready_monotonic_ns": ready_ns,
+                                "handoff": dict(self.handoff_marks),
+                            }
+                            self._composite_condition.notify_all()
+                    elif result.get("needs_resync"):
+                        marker = int(header.get("composite_sequence", 0))
+                        if marker != self._resync_requested_for:
+                            self._resync_requested_for = marker
+                            try:
+                                self._send("resync_request", {
+                                    "schema": "phoenix.agent/1",
+                                    "type": "resync_request",
+                                    "session_id": self.session_id,
+                                    "sequence": self._next_sequence(),
+                                    "task_id": "",
+                                    "generation": self.generation,
+                                    "payload": {"reason": result.get(
+                                        "reason", "composite invalid")},
+                                })
+                            except Exception:
+                                pass
             elif kind == "audio_observation":
                 self.latest_audio = frame
                 self.audio_frames_received += 1
@@ -537,6 +657,115 @@ class DirectTransportClient:
                 if remaining <= 0:
                     return None
                 self._screen_condition.wait(remaining)
+
+    def mark_handoff(self, stage: str) -> int:
+        """Stamp a host side handoff stage in monotonic ns.
+
+        Stages: tool_start, image_injected, decision_start,
+        decision_submit. Combined with captured, transport received
+        and observation ready stamps this separates delivery
+        overhead from actual model inference.
+        """
+        stamp = time.monotonic_ns()
+        self.handoff_marks[stage + "_ns"] = stamp
+        return stamp
+
+    def handoff_breakdown_ms(self) -> Dict[str, Optional[float]]:
+        marks = self.handoff_marks
+
+        def delta(a: str, b: str) -> Optional[float]:
+            if a in marks and b in marks and marks[a] and marks[b]:
+                return round((marks[b] - marks[a]) / 1e6, 3)
+            return None
+
+        return {
+            "capture_to_transport_receive_ms": delta(
+                "captured_ns", "transport_received_ns"),
+            "receive_to_observation_ready_ms": delta(
+                "transport_received_ns", "observation_ready_ns"),
+            "observation_ready_to_tool_start_ms": delta(
+                "observation_ready_ns", "tool_start_ns"),
+            "tool_start_to_image_injected_ms": delta(
+                "tool_start_ns", "image_injected_ns"),
+            "image_injected_to_decision_start_ms": delta(
+                "image_injected_ns", "decision_start_ns"),
+            "decision_inference_ms": delta(
+                "decision_start_ns", "decision_submit_ns"),
+            "observation_ready_to_decision_submit_ms": delta(
+                "observation_ready_ns", "decision_submit_ns"),
+        }
+
+    def wait_composite(self, after_composite_sequence: int = 0,
+                       timeout: float = 5.0) -> Optional[Dict[str, Any]]:
+        """Wait for a published valid composite, one call handoff.
+
+        Returns metadata, decoded image and handoff stamps together
+        so the host agent needs no file exchange or second fetch.
+        """
+        deadline = time.monotonic() + timeout
+        with self._composite_condition:
+            while True:
+                current = self.latest_composite
+                if current is not None and int(current["metadata"].get(
+                        "composite_sequence", 0)) > after_composite_sequence:
+                    return current
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._composite_condition.wait(remaining)
+
+    def submit_actions(self, actions: List[Dict[str, Any]],
+                       task_id: str = "",
+                       timeout: float = 10.0) -> List[Dict[str, Any]]:
+        """Pipeline a batch of safe actions, verify every one.
+
+        Actions are submitted back to back without waiting for each
+        verification, observation keeps flowing on the reader
+        thread, and every action still returns its own exact
+        verification result. Only reversible desktop actions batch;
+        anything else must go one at a time through submit_action.
+        """
+        safe = {"move", "click", "double_click", "scroll", "drag",
+                "type", "key", "clipboard_set", "wait"}
+        for action in actions:
+            if str(action.get("type", "")) not in safe:
+                raise TransportError(
+                    "action type %s does not batch" % action.get("type"))
+        waiters: Dict[str, threading.Event] = {}
+        started: Dict[str, float] = {}
+        ids: List[str] = []
+        for action in actions:
+            action_id = "act_%d" % self._next_sequence()
+            ids.append(action_id)
+            waiter = threading.Event()
+            waiters[action_id] = waiter
+            with self._lock:
+                self._waiters[action_id] = waiter
+            message = {
+                "schema": "phoenix.agent/1", "type": "submit_action",
+                "session_id": self.session_id,
+                "sequence": self._next_sequence(),
+                "task_id": task_id, "generation": self.generation,
+                "payload": {"action_id": action_id, "action": action},
+            }
+            started[action_id] = time.perf_counter()
+            self._send("submit_action", message)
+        results = []
+        for action_id in ids:
+            if not waiters[action_id].wait(timeout):
+                raise TransportError(
+                    "verification not received for " + action_id)
+            with self._lock:
+                result = self._results.pop(action_id, {})
+                self._waiters.pop(action_id, None)
+            results.append({
+                "action_id": action_id,
+                "ack": self._acks.pop(action_id, None),
+                "result": result,
+                "round_trip_ms": round(
+                    (time.perf_counter() - started[action_id]) * 1000, 3),
+            })
+        return results
 
     def submit_action(self, action: Dict[str, Any], task_id: str = "",
                       action_id: str = "",

@@ -1,3 +1,18 @@
+### Latest measured results, version 4.7.0
+
+Stale damage tile composite defect closed with proof. Producer shadow verification is pixel exact before encode, tile batches carry generation and sequence identity, transport drops batches only as a whole and marks resync, and the consumer assembler never publishes a partial composite. Proof file [PROOF_4_7_0.json](PROOF_4_7_0.json), release notes [RELEASE_NOTES_4_7_0.md](RELEASE_NOTES_4_7_0.md), harness [tests/proof_composite_validity.py](tests/proof_composite_validity.py).
+
+| Area | Measured result | Proof detail |
+| --- | ---: | --- |
+| Composite validity live cycles | 120 of 120 within tolerance | Window move, resize, hide, restore, dialog, loading, editor, rapid layout, fresh capture compared every cycle |
+| Composite accuracy | Mean absolute difference 0.113, bad pixel fraction 0.002 | Tolerance mean at most 3.0 and bad fraction at most 0.02, raw shadow exact before encode |
+| Tile and resync cycles | 112 tile, 12 full resync | Dropped tile injections 4, no partial publication |
+| Observation ready live loop | 86.144 milliseconds mean, 86.969 median | Capture, ingest, assemble and publish on throttled shared CPU |
+| Transport push to composite ready | 10.288 milliseconds mean, 3.087 median | 30 batches, capture to receive 5.328, receive to ready 1.978 in the sampled handoff |
+| Test suite | 129 tests passed, 1 skipped | Includes composite validity, dropped tile, out of order batch and atomic transport tests |
+
+Handoff stages are now stamped separately: capture, transport receive, observation ready, tool start, image injected, decision start and decision submit. The prior 7576.285 millisecond observation to decision term is host tool delivery plus model inference, while body stages measured milliseconds. No model inference reduction is claimed from this box.
+
 Phoenix Vision extreme benchmark
 
 Skydive public claims checked December 16 2026

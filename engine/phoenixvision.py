@@ -59,7 +59,7 @@ except Exception:  # pragma: no cover
     DirectTransportServer = None  # type: ignore
 
 
-VERSION = "4.6.0"
+VERSION = "4.7.0"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -3935,47 +3935,58 @@ class BridgeState:
         return result
 
     def _push_transport_screen(self, server: Any) -> None:
+        # Consumer invalid composite or dropped batch: resync with a
+        # full native frame before any further tiles.
+        consume = getattr(server, "consume_resync_request", None)
+        if callable(consume) and self.visual_engine is not None:
+            reason = consume()
+            if reason:
+                self.visual_engine.request_resync(reason)
         capture_frame = getattr(self.backend, "capture_frame", None)
         if callable(capture_frame) and self.visual_engine is not None:
             frame = capture_frame()
             info = frame["info"]
             damage = frame.get("damage_regions")
-            if damage:
-                tiles = self.visual_engine.ingest_damage_tiles(
-                    info.origin_x, info.origin_y, info.width, info.height,
-                    frame["pixels"], damage,
-                    rectangles=self._privacy_rectangles(info),
-                    capture_method=str(frame.get("capture_method", "")),
-                    capture_ms=float(frame.get("capture_ms", 0.0)),
-                    captured_monotonic=float(frame["captured_monotonic"]),
-                    captured_epoch=float(frame["captured_epoch"]),
-                    pixel_format=str(frame.get("pixel_format", "RGBA")),
-                )
-                if tiles:
-                    for tile in tiles:
-                        server.push_screen(tile.metadata(), tile.data)
-                    return
-                # Damage covered most of the screen. One context
-                # frame from this same capture, never a recapture
-                # whose damage was already drained.
+            if damage is not None:
+                if damage and not self.visual_engine.needs_resync:
+                    tiles = self.visual_engine.ingest_damage_tiles(
+                        info.origin_x, info.origin_y, info.width,
+                        info.height, frame["pixels"], damage,
+                        rectangles=self._privacy_rectangles(info),
+                        capture_method=str(frame.get("capture_method", "")),
+                        capture_ms=float(frame.get("capture_ms", 0.0)),
+                        captured_monotonic=float(frame["captured_monotonic"]),
+                        captured_epoch=float(frame["captured_epoch"]),
+                        pixel_format=str(frame.get("pixel_format", "RGBA")),
+                    )
+                    if tiles:
+                        server.push_screen_batch(
+                            [(tile.metadata(), tile.data) for tile in tiles])
+                        return
+                    # Tiles refused: shadow mismatch, large damage or
+                    # missing base. Fall through to a full frame from
+                    # this same capture, never a recapture whose
+                    # damage was already drained.
+                if not damage and not self.visual_engine.needs_resync:
+                    return  # quiet screen, no encode, no bytes
                 packet = self.visual_engine.ingest(
                     info.origin_x, info.origin_y, info.width, info.height,
                     frame["pixels"],
                     rectangles=self._privacy_rectangles(info),
-                    context_width=int(self.settings.get("context_width", 960)),
-                    quality=int(self.settings.get("stream_quality", 62)),
+                    context_width=info.width,
+                    quality=int(self.settings.get("composite_quality", 85)),
                     force=True, damage_regions=damage,
                     capture_method=str(frame.get("capture_method", "")),
                     capture_ms=float(frame.get("capture_ms", 0.0)),
                     captured_monotonic=float(frame["captured_monotonic"]),
                     captured_epoch=float(frame["captured_epoch"]),
                     pixel_format=str(frame.get("pixel_format", "RGBA")),
+                    composite_base=True,
                 )
                 if packet is not None:
-                    server.push_screen(packet.metadata(), packet.data)
+                    server.push_screen_batch(
+                        [(packet.metadata(), packet.data)])
                 return
-            elif damage is not None and not damage:
-                return  # quiet screen, no encode, no bytes
         packet = self.visual_context_packet(force=False)
         if packet is not None:
             server.push_screen(packet.metadata(), packet.data)

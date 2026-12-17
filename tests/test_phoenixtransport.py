@@ -105,6 +105,15 @@ class StreamSpeedTest(unittest.TestCase):
 
     def test_damage_tiles_small_change_only(self):
         engine = VisualStreamEngine()
+        # Tiles require a valid composite base frame first. Without
+        # one they are refused and a full frame resync is required.
+        refused = engine.ingest_damage_tiles(
+            0, 0, 1920, 1080, solid(1920, 1080),
+            [{"x": 100, "y": 100, "width": 80, "height": 40}])
+        self.assertEqual(refused, [])
+        self.assertTrue(engine.needs_resync)
+        engine.ingest(0, 0, 1920, 1080, solid(1920, 1080),
+                      context_width=1920, force=True, composite_base=True)
         frame = bytearray(solid(1920, 1080))
         tiles = engine.ingest_damage_tiles(
             0, 0, 1920, 1080, bytes(frame),

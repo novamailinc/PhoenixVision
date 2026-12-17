@@ -1,0 +1,133 @@
+{
+  "version": "4.7.0",
+  "display": ":96",
+  "cycles": 120,
+  "cycles_within_tolerance": 120,
+  "tile_cycles": 112,
+  "full_resync_cycles": 12,
+  "dropped_tile_injections": 4,
+  "shadow_mismatches_forced_resync": 0,
+  "engine_composite": {
+    "generation": 12,
+    "sequence": 124,
+    "base_sequence": 118,
+    "needs_resync": false,
+    "resync_reason": "",
+    "resync_count": 12,
+    "shadow_mismatches": 0,
+    "last_shadow_diff_pixels": 0,
+    "tile_batches_sent": 112
+  },
+  "assembler": {
+    "valid": true,
+    "needs_resync": false,
+    "resync_reason": "",
+    "generation": 12,
+    "base_sequence": 118,
+    "published_sequence": 124,
+    "published_composite_sequence": 124,
+    "published_count": 120,
+    "rejected_stale": 0,
+    "invalid_count": 0,
+    "pending_batches": [],
+    "width": 1920,
+    "height": 1080
+  },
+  "mean_abs_diff": {
+    "mean": 0.113,
+    "median": 0.127,
+    "p95": 0.153,
+    "max": 0.18,
+    "count": 120
+  },
+  "bad_pixel_fraction": {
+    "mean": 0.002,
+    "median": 0.002,
+    "p95": 0.002,
+    "max": 0.003,
+    "count": 120
+  },
+  "stage_ms": {
+    "capture_ms": {
+      "mean": 16.039,
+      "median": 4.526,
+      "p95": 62.596,
+      "max": 288.649,
+      "count": 120
+    },
+    "ingest_ms": {
+      "mean": 56.444,
+      "median": 52.688,
+      "p95": 96.691,
+      "max": 179.434,
+      "count": 120
+    },
+    "assemble_ms": {
+      "mean": 13.661,
+      "median": 6.061,
+      "p95": 59.141,
+      "max": 92.158,
+      "count": 120
+    },
+    "observation_ready_ms": {
+      "mean": 86.144,
+      "median": 86.969,
+      "p95": 154.593,
+      "max": 479.242,
+      "count": 120
+    }
+  },
+  "tolerance": {
+    "mean_abs_channel_diff_max": 3.0,
+    "bad_pixel_fraction_max": 0.02,
+    "bad_pixel_channel_diff_over": 24,
+    "raw_shadow_verification": "pixel exact before encode"
+  },
+  "scenarios": [
+    "window movement",
+    "window resizing",
+    "exposure of covered areas",
+    "disappearance",
+    "restoration",
+    "unexpected dialog",
+    "loading state",
+    "editor and list change",
+    "rapid layout change",
+    "dropped tile injection"
+  ],
+  "honest_limits": [
+    "Tk application suite on Xvfb, no Photoshop browser or file manager on this Linux box",
+    "No sound device on this machine, microphone unproven",
+    "Windows PC unproven until qualification approval",
+    "Host tool and model inference stages are outside this process and are not claimed from this proof"
+  ],
+  "handoff_transport": {
+    "push_to_composite_ready_ms": {
+      "mean": 10.288,
+      "median": 3.087,
+      "max": 58.771,
+      "count": 30
+    },
+    "capture_to_transport_receive_ms": 5.328,
+    "receive_to_observation_ready_ms": 1.978,
+    "batch_20_safe_actions_ms": 4.296,
+    "sequential_20_safe_actions_ms": 2.896,
+    "note": "Instant executor in this measurement, so batching shows protocol cost only. Batching raises verified actions per decision, it does not claim lower protocol latency. Host tool start, image injection, decision start and inference live outside this process and are stamped through mark_handoff, never blended into transport numbers."
+  },
+  "prior_live_decision_benchmark": {
+    "observation_ready_to_decision_submit_mean_ms": 7576.285,
+    "complete_cycle_mean_ms": 9215.406,
+    "successful_cycles_per_minute": 6.51,
+    "body_stages_ms": {
+      "frame_age_mean": 9.858,
+      "decision_to_submit_mean": 11.37,
+      "submit_to_verified_mean": 290.903,
+      "executor_mean": 63.031
+    },
+    "verdict": "Body stages are milliseconds. The 7.58 second term is host tool delivery plus model inference, now separable through handoff stamps. No reduction of model inference is claimed from this box."
+  },
+  "tests": {
+    "passed": 129,
+    "skipped": 1
+  }
+}

@@ -372,6 +372,13 @@ class FramePacket:
     capture_method: str = ""
     capture_ms: float = 0.0
     damage_regions: Optional[List[Dict[str, int]]] = None
+    frame_kind: str = "context"
+    composite_generation: int = 0
+    composite_sequence: int = 0
+    base_sequence: int = 0
+    tile_index: int = -1
+    tile_count: int = 0
+    resync: bool = False
 
     def age_ms(self, now: Optional[float] = None) -> float:
         return round(((now if now is not None else time.monotonic()) - self.captured_monotonic) * 1000, 2)
@@ -401,6 +408,13 @@ class FramePacket:
             "capture_ms": self.capture_ms,
             "damage_regions": (list(self.damage_regions)
                                if self.damage_regions is not None else None),
+            "frame_kind": self.frame_kind,
+            "composite_generation": self.composite_generation,
+            "composite_sequence": self.composite_sequence,
+            "base_sequence": self.base_sequence,
+            "tile_index": self.tile_index,
+            "tile_count": self.tile_count,
+            "resync": self.resync,
         }
 
 
@@ -612,6 +626,46 @@ class VisualStreamEngine:
         self.last_packet: Optional[FramePacket] = None
         self.last_damage_coverage = 0.0
         self.lock = threading.RLock()
+        # Composite validity. The producer keeps a raw shadow of
+        # exactly what a correct consumer composite holds: last full
+        # frame plus every tile batch since. A tile batch is only
+        # published when applying it to the shadow reproduces the
+        # captured frame pixel exact. Any mismatch, meaning damage
+        # missed a changed region, a race between damage drain and
+        # capture, or a layout change the rectangles did not cover,
+        # refuses the tiles and forces a full frame resync instead
+        # of publishing a mixture of old and new desktop states.
+        self.composite_generation = 0
+        self.composite_sequence = 0
+        self.composite_base_sequence = 0
+        self.needs_resync = True
+        self.resync_reason = "no base frame yet"
+        self.resync_count = 0
+        self.shadow_mismatches = 0
+        self.last_shadow_diff_pixels = 0
+        self.tile_batches_sent = 0
+        self._shadow: Optional[bytearray] = None
+        self._shadow_dims: Optional[Tuple[int, int, int, int, str]] = None
+
+    def request_resync(self, reason: str) -> None:
+        with self.lock:
+            self.needs_resync = True
+            self.resync_reason = reason
+
+    @staticmethod
+    def _normalize_rgba(width: int, height: int, rgba: bytes,
+                        pixel_format: str) -> bytes:
+        if pixel_format != "BGRA":
+            return rgba
+        try:
+            import numpy as np
+            frame = np.frombuffer(rgba, dtype=np.uint8).reshape(
+                height, width, 4)
+            return np.ascontiguousarray(frame[:, :, [2, 1, 0, 3]]).tobytes()
+        except Exception:
+            from PIL import Image
+            return Image.frombytes(
+                "RGBA", (width, height), rgba, "raw", "BGRA").tobytes()
 
     def ingest(
         self,
@@ -631,6 +685,7 @@ class VisualStreamEngine:
         captured_monotonic: Optional[float] = None,
         captured_epoch: Optional[float] = None,
         pixel_format: str = "RGBA",
+        composite_base: bool = False,
     ) -> Optional[FramePacket]:
         """Encode one captured frame, or return None when deduplicated.
 
@@ -677,8 +732,9 @@ class VisualStreamEngine:
             profile = self.adaptive.profile
             # Context width is a ceiling. Adaptive control steps
             # below it under lag, never above what the user set.
-            target_width = min(context_width, profile.width) \
-                if context_width else profile.width
+            target_width = width if composite_base else (
+                min(context_width, profile.width)
+                if context_width else profile.width)
             target_quality = quality or profile.quality
             scaled_width, scaled_height, scaled = resize_rgba(
                 width, height, redacted, target_width,
@@ -712,7 +768,25 @@ class VisualStreamEngine:
                 capture_ms=capture_ms,
                 damage_regions=([dict(rect) for rect in damage_regions]
                                 if damage_regions is not None else None),
+                frame_kind="full" if composite_base else "context",
+                resync=bool(composite_base),
             )
+            if composite_base:
+                if scaled_width != width or scaled_height != height:
+                    raise ValueError(
+                        "composite base frame must be native resolution")
+                self.composite_generation += 1
+                self.composite_sequence += 1
+                self.composite_base_sequence = self.sequence
+                packet.composite_generation = self.composite_generation
+                packet.composite_sequence = self.composite_sequence
+                packet.base_sequence = self.sequence
+                self._shadow = bytearray(redacted)
+                self._shadow_dims = (origin_x, origin_y, width, height,
+                                     pixel_format)
+                self.needs_resync = False
+                self.resync_reason = ""
+                self.resync_count += 1
             self.last_hash = digest
             self.last_signature = signature
             self.last_sent_at = captured_monotonic
@@ -896,12 +970,104 @@ class VisualStreamEngine:
                     }
         coverage = covered / float(width * height) if width and height else 0.0
         self.last_damage_coverage = round(coverage, 4)
-        if not tiles or coverage > 0.6 or len(tiles) > 12:
+        if not tiles:
+            return []
+        if coverage > 0.6 or len(tiles) > 12:
+            self.request_resync(
+                "damage coverage %.3f over %d tiles" % (coverage, len(tiles)))
+            return []
+        with self.lock:
+            shadow_ok = (
+                not self.needs_resync and self._shadow is not None
+                and self._shadow_dims == (origin_x, origin_y, width, height,
+                                          pixel_format))
+        if not shadow_ok:
+            if not self.needs_resync:
+                self.request_resync("composite base missing or geometry changed")
             return []
         redacted, redactions = redact_rgba(
             origin_x, origin_y, width, height, rgba, rectangles)
-        packets: List[FramePacket] = []
+        # Shadow verification, pixel exact on raw pixels before any
+        # encode. Inside the tile union the composite will hold this
+        # capture by construction. Outside it, shadow and capture
+        # must already agree byte for byte. Damage rectangles are a
+        # hint, never truth: window moves, exposed regions,
+        # disappearance, rapid layout changes and drain capture
+        # races all surface here as a mismatch and force resync.
+        # Row span comparison avoids copying the full shadow.
+        with self.lock:
+            shadow = bytes(self._shadow or b"")
+        covered_by_row: Dict[int, List[Tuple[int, int]]] = {}
         for tile in tiles.values():
+            left = tile["left"] - origin_x
+            top = tile["top"] - origin_y
+            for y in range(top, top + tile["height"]):
+                covered_by_row.setdefault(y, []).append(
+                    (left, left + tile["width"]))
+        mismatch = False
+        for y in range(height):
+            spans = covered_by_row.get(y)
+            row_start = y * width * 4
+            if not spans:
+                if shadow[row_start:row_start + width * 4] != \
+                        redacted[row_start:row_start + width * 4]:
+                    mismatch = True
+                    break
+                continue
+            cursor = 0
+            for left, right in sorted(spans):
+                if left > cursor:
+                    a = row_start + cursor * 4
+                    b = row_start + left * 4
+                    if shadow[a:b] != redacted[a:b]:
+                        mismatch = True
+                        break
+                cursor = max(cursor, right)
+            if mismatch:
+                break
+            if cursor < width:
+                a = row_start + cursor * 4
+                b = row_start + width * 4
+                if shadow[a:b] != redacted[a:b]:
+                    mismatch = True
+                    break
+        if mismatch:
+            diff = 0
+            try:
+                import numpy as np
+                a = np.frombuffer(shadow, dtype=np.uint8).reshape(-1, 4)
+                b = np.frombuffer(redacted, dtype=np.uint8).reshape(-1, 4)
+                diff = int(np.count_nonzero(np.any(a != b, axis=1)))
+            except Exception:
+                diff = -1
+            with self.lock:
+                self.shadow_mismatches += 1
+                self.last_shadow_diff_pixels = diff
+            self.request_resync(
+                "shadow composite mismatch %d pixels, damage did not "
+                "cover the change" % diff)
+            return []
+        candidate = bytearray(shadow)
+        for tile in tiles.values():
+            left = tile["left"] - origin_x
+            top = tile["top"] - origin_y
+            row_bytes = tile["width"] * 4
+            for y in range(top, top + tile["height"]):
+                start = (y * width + left) * 4
+                candidate[start:start + row_bytes] = \
+                    redacted[start:start + row_bytes]
+        packets: List[FramePacket] = []
+        ordered_tiles = [tiles[key] for key in sorted(tiles)]
+        with self.lock:
+            self.sequence += 1
+            batch_sequence = self.sequence
+            self.composite_sequence += 1
+            batch_composite_sequence = self.composite_sequence
+            generation = self.composite_generation
+            base_sequence = self.composite_base_sequence
+            self._shadow = candidate
+            self.tile_batches_sent += 1
+        for tile_index, tile in enumerate(ordered_tiles):
             left = tile["left"] - origin_x
             top = tile["top"] - origin_y
             try:
@@ -926,10 +1092,9 @@ class VisualStreamEngine:
                 prefer_hardware=False)
             encode_ms = round((time.monotonic() - encode_started) * 1000, 2)
             with self.lock:
-                self.sequence += 1
-                phase, action_id = self.temporal.classify(self.sequence, True)
+                phase, action_id = self.temporal.classify(batch_sequence, True)
                 packet = FramePacket(
-                    sequence=self.sequence,
+                    sequence=batch_sequence,
                     captured_monotonic=captured_monotonic,
                     captured_epoch=captured_epoch,
                     width=tile["width"], height=tile["height"],
@@ -941,6 +1106,12 @@ class VisualStreamEngine:
                     encode_ms=encode_ms, crop=dict(tile),
                     capture_method=capture_method, capture_ms=capture_ms,
                     damage_regions=[dict(r) for r in damage_regions],
+                    frame_kind="tile",
+                    composite_generation=generation,
+                    composite_sequence=batch_composite_sequence,
+                    base_sequence=base_sequence,
+                    tile_index=tile_index,
+                    tile_count=len(ordered_tiles),
                 )
                 self.frames_sent += 1
                 self.bytes_sent += len(data)
@@ -972,4 +1143,181 @@ class VisualStreamEngine:
             "reconnect": self.reconnect.state(),
             "latest": latest,
             "transport": "continuous context stream plus crop on demand",
+            "composite": {
+                "generation": self.composite_generation,
+                "sequence": self.composite_sequence,
+                "base_sequence": self.composite_base_sequence,
+                "needs_resync": self.needs_resync,
+                "resync_reason": self.resync_reason,
+                "resync_count": self.resync_count,
+                "shadow_mismatches": self.shadow_mismatches,
+                "last_shadow_diff_pixels": self.last_shadow_diff_pixels,
+                "tile_batches_sent": self.tile_batches_sent,
+            },
         }
+
+
+class CompositeAssembler:
+    """Consumer side composite with validity, never plausible sight.
+
+    Publishes an observation only when it is provably one desktop
+    state: a full native frame, or a complete tile batch applied in
+    composite sequence order on the matching generation and base.
+    Partial batches, dropped tiles, out of order batches with a
+    missing predecessor, generation changes and geometry changes
+    never publish. They mark the composite invalid and require a
+    full frame resync. Tiles arriving out of order inside one batch
+    are fine. Batches arriving out of order are buffered and only
+    published in sequence order once the predecessor lands.
+    """
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.image = None
+        self.generation = 0
+        self.base_sequence = 0
+        self.published_sequence = 0
+        self.published_composite_sequence = 0
+        self.pending: Dict[int, Dict[str, Any]] = {}
+        self.valid = False
+        self.needs_resync = True
+        self.resync_reason = "no base frame yet"
+        self.published_count = 0
+        self.rejected_stale = 0
+        self.invalid_count = 0
+        self.last_metadata: Dict[str, Any] = {}
+        self.published_monotonic_ns = 0
+
+    def _invalidate(self, reason: str) -> Dict[str, Any]:
+        self.valid = False
+        self.needs_resync = True
+        self.resync_reason = reason
+        self.invalid_count += 1
+        self.pending.clear()
+        return {"status": "invalid", "reason": reason,
+                "needs_resync": True}
+
+    @staticmethod
+    def _decode(payload: bytes):
+        from PIL import Image
+        image = Image.open(io.BytesIO(payload))
+        image.load()
+        return image.convert("RGB")
+
+    def feed(self, metadata: Dict[str, Any],
+             payload: bytes) -> Dict[str, Any]:
+        kind = str(metadata.get("frame_kind", "context"))
+        if kind not in ("full", "tile"):
+            return {"status": "ignored", "reason": "not a composite frame"}
+        with self.lock:
+            if kind == "full":
+                try:
+                    image = self._decode(payload)
+                except Exception as exc:
+                    return self._invalidate("full frame decode failed: %s" % exc)
+                if (image.width != int(metadata.get("source_width", image.width))
+                        or image.height != int(metadata.get("source_height", image.height))):
+                    return self._invalidate("full frame geometry mismatch")
+                self.image = image
+                self.generation = int(metadata.get("composite_generation", 0))
+                self.base_sequence = int(metadata.get("base_sequence", 0))
+                self.published_sequence = int(metadata.get("sequence", 0))
+                self.published_composite_sequence = int(
+                    metadata.get("composite_sequence", 0))
+                self.pending.clear()
+                self.valid = True
+                self.needs_resync = False
+                self.resync_reason = ""
+                self.published_count += 1
+                self.last_metadata = dict(metadata)
+                self.published_monotonic_ns = time.monotonic_ns()
+                return {"status": "published", "kind": "full",
+                        "sequence": self.published_sequence,
+                        "composite_sequence": self.published_composite_sequence}
+            # Tile batch member.
+            generation = int(metadata.get("composite_generation", 0))
+            base = int(metadata.get("base_sequence", 0))
+            composite_sequence = int(metadata.get("composite_sequence", 0))
+            index = int(metadata.get("tile_index", -1))
+            count = int(metadata.get("tile_count", 0))
+            if not self.valid or self.image is None:
+                return self._invalidate("tile batch without a valid base frame")
+            if generation != self.generation or base != self.base_sequence:
+                return self._invalidate(
+                    "tile generation or base does not match composite")
+            if composite_sequence <= self.published_composite_sequence:
+                self.rejected_stale += 1
+                return {"status": "stale", "reason": "batch already published"}
+            if count <= 0 or index < 0 or index >= count:
+                return self._invalidate("tile index or count invalid")
+            batch = self.pending.setdefault(composite_sequence, {
+                "count": count, "tiles": {},
+                "metadata": dict(metadata)})
+            if batch["count"] != count:
+                return self._invalidate("tile count changed inside one batch")
+            existing = batch["tiles"].get(index)
+            if existing is not None and existing[1] != payload:
+                return self._invalidate("conflicting duplicate tile")
+            batch["tiles"][index] = (dict(metadata), payload)
+            return self._publish_ready()
+
+    def _publish_ready(self) -> Dict[str, Any]:
+        published = []
+        while True:
+            next_sequence = self.published_composite_sequence + 1
+            batch = self.pending.get(next_sequence)
+            if batch is None:
+                break
+            if len(batch["tiles"]) < batch["count"]:
+                break
+            image = self.image.copy()
+            try:
+                for index in range(batch["count"]):
+                    metadata, payload = batch["tiles"][index]
+                    tile_image = self._decode(payload)
+                    crop = metadata.get("crop") or {}
+                    left = int(crop.get("left", 0))
+                    top = int(crop.get("top", 0))
+                    if (tile_image.width != int(crop.get("width", tile_image.width))
+                            or tile_image.height != int(crop.get("height", tile_image.height))):
+                        return self._invalidate("tile geometry mismatch")
+                    image.paste(tile_image, (left, top))
+            except Exception as exc:
+                return self._invalidate("tile decode failed: %s" % exc)
+            del self.pending[next_sequence]
+            self.image = image
+            self.published_composite_sequence = next_sequence
+            self.published_sequence = int(batch["metadata"].get("sequence", 0))
+            self.last_metadata = dict(batch["metadata"])
+            self.published_count += 1
+            self.published_monotonic_ns = time.monotonic_ns()
+            published.append(next_sequence)
+        if published:
+            return {"status": "published", "kind": "tile",
+                    "composite_sequence": self.published_composite_sequence,
+                    "published_batches": published}
+        waiting = sorted(self.pending)
+        return {"status": "pending",
+                "reason": "waiting for complete batch in sequence order",
+                "pending_composite_sequences": waiting,
+                "expected_composite_sequence":
+                    self.published_composite_sequence + 1}
+
+    def state(self) -> Dict[str, Any]:
+        with self.lock:
+            return {
+                "valid": self.valid,
+                "needs_resync": self.needs_resync,
+                "resync_reason": self.resync_reason,
+                "generation": self.generation,
+                "base_sequence": self.base_sequence,
+                "published_sequence": self.published_sequence,
+                "published_composite_sequence":
+                    self.published_composite_sequence,
+                "published_count": self.published_count,
+                "rejected_stale": self.rejected_stale,
+                "invalid_count": self.invalid_count,
+                "pending_batches": sorted(self.pending),
+                "width": self.image.width if self.image else 0,
+                "height": self.image.height if self.image else 0,
+            }
