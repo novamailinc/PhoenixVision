@@ -150,7 +150,7 @@ class RuntimeTests(unittest.TestCase):
                     if "launch_app" in executed:
                         break
                     await asyncio.sleep(0.01)
-                self.assertIn("launch_app", executed)
+                self.assertIn("launch_app", executed, str(runtime.state()) + str(list(runtime.event_log)[-20:]))
                 await runtime.submit_instruction(
                     "Hover layers",
                     instruction_id="hover task",
@@ -264,7 +264,7 @@ class RuntimeTests(unittest.TestCase):
                     if "Transparent Layer" in labels:
                         break
                     await asyncio.sleep(0.01)
-                self.assertIn("Transparent Layer", labels)
+                self.assertIn("Transparent Layer", labels, str(runtime.state()) + str(list(runtime.event_log)[-20:]))
                 self.assertEqual(attempts["remove"], 2)
                 for _ in range(200):
                     if runtime.observer.verified >= 2:
