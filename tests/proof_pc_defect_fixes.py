@@ -22,6 +22,7 @@ from phoenixvision import BridgeState, http_log_suppressed, make_handler  # noqa
 
 def main():
     state = BridgeState(backend=MockBackend(), token="proof-token")
+    state.settings["observation_enabled"] = True
     assert not state.armed
 
     class FakeStream:

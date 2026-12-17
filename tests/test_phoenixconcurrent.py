@@ -121,6 +121,53 @@ class SafetyTests(unittest.TestCase):
             "allow",
         )
 
+    def test_self_asserted_safety_fields_do_not_bypass(self):
+        safety = SafetyController(mode="drive", max_frame_age_ms=750)
+        now = monotonic_ms()
+        cases = [
+            ActionProposal(
+                {"type": "delete", "reversible": True, "risk": "low",
+                 "confirm": "APPROVED"},
+                generation=1, frame_captured_monotonic_ms=now),
+            ActionProposal(
+                {"type": "click", "x": 1, "y": 2, "reversible": True},
+                generation=1, frame_captured_monotonic_ms=now),
+            ActionProposal(
+                {"type": "browser", "action": "submit",
+                 "reversible": True},
+                generation=1, frame_captured_monotonic_ms=now),
+        ]
+        for proposal in cases:
+            decision = safety.check(
+                proposal, current_generation=1, final_instruction=False)
+            self.assertEqual(decision["decision"], "wait_final", decision)
+        unknown = ActionProposal(
+            {"type": "teleport", "reversible": True}, generation=1,
+            frame_captured_monotonic_ms=now)
+        self.assertEqual(safety.check(
+            unknown, current_generation=1,
+            final_instruction=True)["decision"], "reject")
+        for generation in (0, 2):
+            proposal = ActionProposal(
+                {"type": "move", "x": 1, "y": 2}, generation=generation,
+                frame_captured_monotonic_ms=now)
+            self.assertEqual(safety.check(
+                proposal, current_generation=1,
+                final_instruction=True)["decision"], "reject")
+        for captured in (None, now + 1000, float("nan")):
+            proposal = ActionProposal(
+                {"type": "click", "x": 1, "y": 2}, generation=1,
+                frame_captured_monotonic_ms=captured)
+            self.assertEqual(safety.check(
+                proposal, current_generation=1,
+                final_instruction=True)["decision"], "reject")
+        named = ActionProposal(
+            {"type": "click_element", "name": "Save"}, generation=1,
+            frame_captured_monotonic_ms=now)
+        self.assertEqual(safety.check(
+            named, current_generation=1, final_instruction=True,
+            latest_labels=["Cancel"])["decision"], "reject")
+
 
 class RuntimeTests(unittest.TestCase):
     def test_concurrent_early_action_next_instruction_and_barge(self):
@@ -229,7 +276,7 @@ class RuntimeTests(unittest.TestCase):
             def executor(action):
                 if action.get("name") == "Remove Background":
                     attempts["remove"] += 1
-                    labels[:] = ["Photoshop", "Wrong Tool"] if attempts["remove"] == 1 else ["Photoshop", "Transparent Layer"]
+                    labels[:] = ["Photoshop", "Subject", "Wrong Tool"] if attempts["remove"] == 1 else ["Photoshop", "Transparent Layer"]
                 elif action.get("name") == "Subject":
                     labels[:] = ["Photoshop", "Subject Selected", "Remove Background"]
                 return {"ok": True}
@@ -338,6 +385,57 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(saved["version"], "5.0.1")
             finally:
                 controller.stop()
+
+    def test_keyword_planning_removed_and_final_not_self_asserted(self):
+        async def scenario():
+            executed = []
+            runtime = ConcurrentRuntime(
+                executor=lambda action: executed.append(action) or {"ok": True})
+            await runtime.start()
+            try:
+                await runtime.feed_frame(
+                    {"sequence": 1, "labels": ["Save", "Photoshop"]})
+                await runtime.submit_instruction(
+                    "Open Photoshop in the browser and click Save",
+                    instruction_id="words only")
+                await asyncio.sleep(0.2)
+                self.assertEqual(executed, [])
+                await runtime.propose_action(
+                    {"type": "delete", "reversible": True,
+                     "confirm": "APPROVED"},
+                    instruction_id="not final", final=True)
+                await asyncio.sleep(0.2)
+                self.assertEqual(executed, [])
+                self.assertGreaterEqual(runtime.safety.waiting_final, 1)
+            finally:
+                await runtime.stop()
+
+        run(scenario())
+
+    def test_stale_coordinates_repropose_on_fresh_sight(self):
+        async def scenario():
+            executed = []
+            runtime = ConcurrentRuntime(
+                executor=lambda action: executed.append(action) or {"ok": True},
+                max_frame_age_ms=100)
+            await runtime.start()
+            try:
+                await runtime.feed_frame({
+                    "sequence": 1, "labels": ["Continue"],
+                    "captured_monotonic_ms": monotonic_ms() - 1000})
+                await runtime.submit_instruction(
+                    "Click Continue", instruction_id="click task",
+                    actions=[{"action": {"type": "click", "x": 10, "y": 20}}])
+                await asyncio.sleep(0.2)
+                self.assertEqual(executed, [])
+                await runtime.feed_frame(
+                    {"sequence": 2, "labels": ["Continue"]})
+                self.assertTrue(await wait_until(lambda: bool(executed)))
+                self.assertEqual(executed[0]["type"], "click")
+            finally:
+                await runtime.stop()
+
+        run(scenario())
 
 
 class BridgeIntegrationTests(unittest.TestCase):

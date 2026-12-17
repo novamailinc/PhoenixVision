@@ -23,7 +23,7 @@ if sys.platform != "win32":
 
 import ctypes
 
-from phoenixisolation import PermissionScopes
+from phoenixisolation import IsolationRefusal, PermissionScopes
 from phoenixwindows_isolation import WindowsIsolatedEnvironment
 
 APP = '''
@@ -49,23 +49,48 @@ def main():
     before = foreground()
     envs = {}
     checks = {}
+    deny_env = WindowsIsolatedEnvironment(
+        "denyprobe", base,
+        scopes=PermissionScopes(applications=[sys.executable],
+                                network="deny"))
+    try:
+        deny_env.launch([sys.executable, "-c", "pass"])
+        checks["network_deny_refused"] = False
+    except IsolationRefusal:
+        checks["network_deny_refused"] = True
     for agent_id, title in (("alpha", "Alpha Windows Agent"),
                             ("beta", "Beta Windows Agent")):
         env = WindowsIsolatedEnvironment(
             agent_id, base,
-            scopes=PermissionScopes(applications=["python.exe",
-                                                  "pythonw.exe",
-                                                  "python"],
-                                    network="deny"))
+            scopes=PermissionScopes(applications=[sys.executable],
+                                    network="allow"))
         state = env.start()
         checks[agent_id + "_alive"] = bool(state["alive"])
+        checks[agent_id + "_station"] = bool(
+            state["host_info"].get("station"))
+        checks[agent_id + "_job"] = bool(
+            state["host_info"].get("job"))
         app_path = env.profile.home / "app.py"
         app_path.write_text(APP)
         reply = env.launch([sys.executable, str(app_path), title])
         checks[agent_id + "_launched"] = bool(reply.get("ok"))
-        checks[agent_id + "_job"] = bool(reply.get("job_assigned"))
+        checks[agent_id + "_job_assigned"] = bool(
+            reply.get("job_assigned"))
+        checks[agent_id + "_suspended_until_assigned"] = bool(
+            reply.get("suspended_until_assigned"))
         envs[agent_id] = (env, title)
-    time.sleep(3)
+        checks[agent_id + "_launch_alive"] = bool(reply.get("alive"))
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        ready = True
+        for agent_id, (env, title) in envs.items():
+            titles = [w["title"] for w in
+                      env.windows().get("windows", [])]
+            if title not in titles:
+                ready = False
+        if ready:
+            break
+        time.sleep(1)
     results = {}
     for agent_id, (env, title) in envs.items():
         windows = env.windows()
@@ -86,7 +111,7 @@ def main():
         clip_alpha.get("text") == "alpha station clipboard"
     checks["clipboard_isolated"] = \
         clip_beta.get("text") != "alpha station clipboard"
-    shot = str(Path(base) / "alpha_window.png")
+    shot = str(envs["alpha"][0].profile.home / "alpha_window.png")
     alpha_windows = results["alpha"]["windows"].get("windows", [])
     target = [w for w in alpha_windows
               if w["title"] == "Alpha Windows Agent"]
@@ -98,10 +123,29 @@ def main():
         results["screenshot"] = reply
     else:
         checks["screenshot"] = False
+    beta_windows = results["beta"]["windows"].get("windows", [])
+    beta_target = [w for w in beta_windows
+                   if w["title"] == "Beta Windows Agent"]
+    if target and beta_target:
+        foreign = envs["alpha"][0].click(
+            beta_target[0]["hwnd"], 5, 5)
+        checks["foreign_hwnd_refused"] = not foreign.get("ok")
+        bounds = envs["alpha"][0].click(
+            target[0]["hwnd"], 7000, 5)
+        checks["click_bounds_refused"] = not bounds.get("ok")
+    else:
+        checks["foreign_hwnd_refused"] = False
+        checks["click_bounds_refused"] = False
     after = foreground()
     checks["user_foreground_untouched"] = before == after
+    child_logs = {}
+    for agent_id, (env, _title) in envs.items():
+        log = env.profile.home / "child.log"
+        child_logs[agent_id] = (
+            log.read_text(errors="replace")[-2000:]
+            if log.exists() else "no child log")
     proof = {"passed": all(checks.values()), "checks": checks,
-             "results": results,
+             "results": results, "child_logs": child_logs,
              "clipboard": {"alpha": clip_alpha, "beta": clip_beta},
              "foreground": {"before": before, "after": after},
              "base": base}

@@ -2,28 +2,59 @@ param([switch]$NoStart)
 $ErrorActionPreference = 'Stop'
 $Source = Split-Path -Parent $PSScriptRoot
 $InstallDir = Join-Path $env:USERPROFILE 'PhoenixVision'
-$BackupDir = $null
+. (Join-Path $PSScriptRoot 'common.ps1')
+$Stamp = Get-Date -Format 'yyyyMMddHHmmssfff'
+$StagingDir = Join-Path $env:USERPROFILE "PhoenixVision.staging.$Stamp.$PID"
+$BackupDir = Join-Path $env:USERPROFILE "PhoenixVision.backup.$Stamp.$PID"
+$FailedDir = Join-Path $env:USERPROFILE "PhoenixVision.failed.$Stamp.$PID"
+$Swapped = $false
 
-function Copy-PhoenixProduct($From, $To) {
-  New-Item -ItemType Directory -Force -Path $To | Out-Null
-  $Excluded = @('tests', 'data', 'dist', '.github', '.pytest_cache', '__pycache__')
-  Get-ChildItem -Force $From | Where-Object {
-    $_.Name -notin $Excluded -and $_.Name -notlike 'PROOF_*.json'
-  } | ForEach-Object { Copy-Item -Recurse -Force $_.FullName $To }
-  Get-ChildItem -Recurse -Force $To -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue |
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+function Test-PhoenixRuntimeReady {
+  foreach ($Attempt in 1..30) {
+    if ((Test-PhoenixHealth) -and (Test-PhoenixConsoleHealth)) { return $true }
+    Start-Sleep -Seconds 1
+  }
+  return $false
 }
 
 try {
-  if ((Test-Path $InstallDir) -and ($Source -ne $InstallDir)) {
-    $ExistingStop = Join-Path $InstallDir 'windows\stop.ps1'
-    if (Test-Path $ExistingStop) { & $ExistingStop }
-    $Stamp = Get-Date -Format 'yyyyMMddHHmmss'
-    $BackupDir = Join-Path $env:USERPROFILE "PhoenixVision.backup.$Stamp"
-    Copy-PhoenixProduct $InstallDir $BackupDir
-    Write-Host "Previous install backed up to $BackupDir"
+  if (Test-PhoenixReparsePoint $InstallDir) {
+    throw "Refusing to install over a linked folder: $InstallDir"
   }
-  if ($Source -ne $InstallDir) { Copy-PhoenixProduct $Source $InstallDir }
+  if ($Source -eq $InstallDir) {
+    $Missing = Test-PhoenixInstallReady $InstallDir
+    if ($Missing.Count -gt 0) {
+      throw "Installed tree is incomplete. Missing: $($Missing -join ', ')."
+    }
+    Write-Host 'Phoenix Vision is already installed in this folder. Tree verified complete.'
+  } else {
+    # Stage the whole product beside the install and verify the staged
+    # tree before anything live is touched. The swap then replaces the
+    # tree in one move, so files dropped by this version cannot linger
+    # as stale leftovers the way an in place copy left them.
+    if (Test-Path $StagingDir) { Remove-PhoenixTreeSafely $StagingDir }
+    Copy-PhoenixProduct $Source $StagingDir
+    $Missing = Test-PhoenixInstallReady $StagingDir
+    if ($Missing.Count -gt 0) {
+      throw "Staged install is incomplete, so nothing was changed. Missing: $($Missing -join ', ')."
+    }
+    Write-Host 'Staged install verified complete.'
+    if (Test-Path $InstallDir) {
+      $ExistingStop = Join-Path $InstallDir 'windows\stop.ps1'
+      if ((Test-Path $ExistingStop) -and -not (Test-PhoenixReparsePoint $ExistingStop)) {
+        & $ExistingStop
+      }
+    }
+    Switch-PhoenixStagedInstall $StagingDir $InstallDir $BackupDir
+    $Swapped = $true
+    if (Test-Path $BackupDir) {
+      Write-Host "Previous install kept at $BackupDir"
+    }
+    $Missing = Test-PhoenixInstallReady $InstallDir
+    if ($Missing.Count -gt 0) {
+      throw "Installed tree failed verification. Missing: $($Missing -join ', ')."
+    }
+  }
 
   $Desktop = [Environment]::GetFolderPath('Desktop')
   $Startup = [Environment]::GetFolderPath('Startup')
@@ -42,13 +73,28 @@ try {
     $Shortcut.Save()
   }
   Write-Host "Phoenix Vision installed in $InstallDir"
-  if (-not $NoStart) { & (Join-Path $InstallDir 'windows\start.ps1') }
+  if (-not $NoStart) {
+    & (Join-Path $InstallDir 'windows\start.ps1')
+    if (-not (Test-PhoenixRuntimeReady)) {
+      throw 'Phoenix Vision installed but the engine and console did not both become healthy.'
+    }
+    $Health = Get-PhoenixComponentHealth (Join-Path $InstallDir 'data')
+    foreach ($Name in @('engine', 'console', 'tray', 'watchdog')) {
+      if ($Health[$Name].ok) { Write-Host "$Name ready." }
+      else { Write-Host "$Name not ready yet. Run windows\repair.ps1 if it stays down." }
+    }
+  }
 } catch {
   Write-Host "Install failed: $($_.Exception.Message)"
-  if ($BackupDir -and (Test-Path $BackupDir)) {
+  if (Test-Path $StagingDir) { Remove-PhoenixTreeSafely $StagingDir }
+  if ($Swapped -and (Test-Path $BackupDir)) {
     Write-Host "Restoring the previous install from $BackupDir"
-    Copy-PhoenixProduct $BackupDir $InstallDir
-    Write-Host 'Previous install restored. Your data folder was not touched.'
+    $CurrentStop = Join-Path $InstallDir 'windows\stop.ps1'
+    if (Test-Path $CurrentStop) {
+      try { & $CurrentStop } catch {}
+    }
+    Restore-PhoenixBackup $BackupDir $InstallDir $FailedDir
+    Write-Host 'Previous install restored. Your data folder was carried across both ways.'
   }
   throw
 }

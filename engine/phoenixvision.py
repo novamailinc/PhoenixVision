@@ -1766,6 +1766,7 @@ class BridgeState:
             "prefer_hardware_encoder": False,
             "audio_mode": "guide",
             "require_wake": False,
+            "observation_enabled": False,
             "max_frame_age_ms": 200,
         }
     )
@@ -1798,6 +1799,13 @@ class BridgeState:
     transport_server: Any = None
     transport_thread: Optional[threading.Thread] = None
     browser_profile_dir: Optional[Path] = None
+    settings_path: Optional[Path] = None
+    privacy_path: Optional[Path] = None
+    isolation_envs: Dict[str, Any] = field(default_factory=dict)
+    speaker_thread: Optional[threading.Thread] = None
+    speaker_error: str = ""
+    cursor_overlay: Any = None
+    cursor_overlay_error: str = ""
     lock: threading.RLock = field(default_factory=threading.RLock)
 
     def audit(self, event: str, details: Dict[str, Any]) -> None:
@@ -1872,6 +1880,14 @@ class BridgeState:
                     self.concurrent_controller.interrupt(reason[:300] or "disarmed")
                 except Exception:
                     pass
+            if self.microphone_capture is not None:
+                try:
+                    self.microphone_capture.stop()
+                except Exception:
+                    pass
+            if self.audio_engine is not None:
+                self.audio_engine.buffer.drain(limit=10000)
+                self.audio_engine.playback.flush("disarmed")
             return self.status()
 
     def require_scope(self, allowed: Sequence[str]) -> None:
@@ -1884,6 +1900,16 @@ class BridgeState:
         if self.backend.emergency_stop_pressed():
             self.disarm("emergency keyboard stop")
             raise PermissionError("the emergency keyboard stop was pressed")
+
+    def require_observation(self) -> None:
+        if self.settings.get("observation_enabled"):
+            return
+        if self.refresh_armed() and self.armed_scope in (
+                "view", "voice", "control", "full"):
+            return
+        raise PermissionError(
+            "observation is not enabled. Enable live sight and voice "
+            "in the local console or arm a view scope.")
 
     def speak(self, text: str) -> Dict[str, Any]:
         if not isinstance(text, str) or not text.strip():
@@ -2004,6 +2030,14 @@ class BridgeState:
                     "error": "microphone capture unavailable in this build",
                     "transport": "pcm_stream",
                     "acoustic_features_are_speech_tokens": False}
+        if not self.settings.get("observation_enabled") and not (
+                self.refresh_armed()
+                and self.armed_scope in ("voice", "full")):
+            return {"ok": True, "available": False, "tokens": [],
+                    "count": 0,
+                    "error": "observation is not enabled",
+                    "transport": "pcm_stream",
+                    "acoustic_features_are_speech_tokens": False}
         if self.settings.get("voice_muted"):
             return {"ok": True, "available": False, "tokens": [], "count": 0,
                     "error": "microphone listening is muted",
@@ -2056,7 +2090,34 @@ class BridgeState:
         if not raw or len(raw) > 1024 * 1024:
             raise ValueError("playback PCM chunk must be present and no more than 1 MB")
         chunk = self.audio_engine.playback.enqueue(raw, int(payload.get("sample_rate", 16000)))
-        return {"ok": True, "chunk": chunk, "playback": self.audio_engine.playback.state()}
+        self._start_speaker()
+        return {"ok": True, "chunk": chunk,
+                "playback": self.audio_engine.playback.state(),
+                "speaker_error": self.speaker_error}
+
+    def _start_speaker(self) -> None:
+        if self.speaker_thread is not None and self.speaker_thread.is_alive():
+            return
+
+        def consume() -> None:
+            try:
+                import sounddevice as sd  # type: ignore
+                with sd.RawOutputStream(
+                        samplerate=16000, channels=1,
+                        dtype="int16") as stream:
+                    while True:
+                        chunk = self.audio_engine.playback.next_chunk()
+                        if chunk is None:
+                            break
+                        stream.write(chunk.pcm)
+                self.speaker_error = ""
+            except Exception as exc:
+                self.speaker_error = (
+                    "speaker playback unavailable: %s" % exc)
+
+        self.speaker_thread = threading.Thread(
+            target=consume, daemon=True)
+        self.speaker_thread.start()
 
     def playback_flush(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         if self.audio_engine is None:
@@ -2087,6 +2148,7 @@ class BridgeState:
                 "prefer_hardware_encoder",
                 "audio_mode",
                 "require_wake",
+                "observation_enabled",
                 "max_frame_age_ms",
             ):
                 if key in payload:
@@ -2126,10 +2188,14 @@ class BridgeState:
             merged["context_width"] = context_width
             merged["prefer_hardware_encoder"] = bool(merged.get("prefer_hardware_encoder", False))
             audio_mode = str(merged.get("audio_mode", "guide")).lower()
+            audio_mode = {"dry": "dry_run", "full": "full_takeover"}.get(
+                audio_mode, audio_mode)
             if audio_mode not in ("dry_run", "guide", "background", "drive", "full_takeover"):
                 raise ValueError("audio mode is invalid")
             merged["audio_mode"] = audio_mode
             merged["require_wake"] = bool(merged.get("require_wake", False))
+            merged["observation_enabled"] = bool(
+                merged.get("observation_enabled", False))
             max_frame_age = float(merged.get("max_frame_age_ms", 750))
             if max_frame_age < 100 or max_frame_age > 5000:
                 raise ValueError("max frame age must be from 100 to 5000 milliseconds")
@@ -2141,6 +2207,22 @@ class BridgeState:
             backend_settings = self.backend.configure(merged)
             merged.update(backend_settings)
             self.settings = merged
+            if merged.get("voice_muted") and self.microphone_capture:
+                try:
+                    self.microphone_capture.stop()
+                except Exception:
+                    pass
+                if self.audio_engine is not None:
+                    self.audio_engine.buffer.drain(limit=10000)
+            if self.settings_path is not None:
+                try:
+                    self.settings_path.parent.mkdir(
+                        parents=True, exist_ok=True)
+                    tmp = self.settings_path.with_suffix(".tmp")
+                    tmp.write_text(json.dumps(merged), encoding="utf-8")
+                    tmp.replace(self.settings_path)
+                except OSError:
+                    pass
             self.audit(
                 "settings_updated",
                 {
@@ -2359,6 +2441,10 @@ class BridgeState:
             "audio_stream": self.audio_engine.state() if self.audio_engine else None,
             "microphone": self.microphone_capture.state() if self.microphone_capture else {"running": False},
             "microphone_error": self.microphone_error,
+            "cursor_overlay": (
+                self.cursor_overlay.status()
+                if self.cursor_overlay else
+                {"running": False, "error": self.cursor_overlay_error}),
             "concurrent_runtime": self.concurrent_state(start=False),
             "published_controller": self.published_state(),
         }
@@ -2552,6 +2638,37 @@ class BridgeState:
         if self.audio_engine is not None:
             controller.heartbeat("audio stream", "live")
         controller.heartbeat("action executor", "ready")
+
+    def start_cursor_overlay(self) -> Dict[str, Any]:
+        controller = self.published_controller_or_none()
+        if controller is None:
+            self.cursor_overlay_error = "published controller unavailable"
+            return {"ok": False, "error": self.cursor_overlay_error}
+        if self.cursor_overlay is not None:
+            return {"ok": True, "overlay": self.cursor_overlay.status()}
+        try:
+            import phoenixcursor
+            manager = controller.cursor.manager
+            if sys.platform == "win32":
+                overlay = phoenixcursor.WindowsCursorOverlay(manager)
+            else:
+                overlay = phoenixcursor.X11CursorOverlay(manager)
+            overlay.start()
+            self.cursor_overlay = overlay
+            self.cursor_overlay_error = ""
+            return {"ok": True, "overlay": overlay.status()}
+        except Exception as exc:
+            self.cursor_overlay_error = "%s: %s" % (
+                type(exc).__name__, exc)
+            return {"ok": False, "error": self.cursor_overlay_error}
+
+    def stop_cursor_overlay(self) -> None:
+        if self.cursor_overlay is not None:
+            try:
+                self.cursor_overlay.stop()
+            except Exception as exc:
+                self.cursor_overlay_error = str(exc)
+            self.cursor_overlay = None
 
     def published_state(self) -> Dict[str, Any]:
         controller = self.published_controller_or_none()
@@ -2847,6 +2964,60 @@ class BridgeState:
                         self.backend.stop_speaking()
             else:
                 yield event
+
+    def isolation_start(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("full",))
+        agent_id = str(payload.get("agent_id", "")).strip()
+        if not agent_id or len(agent_id) > 64:
+            raise ValueError("agent_id is required")
+        if agent_id in self.isolation_envs:
+            return {"ok": True, "agent_id": agent_id, "existing": True}
+        data_root = str(payload.get("data_root") or (
+            (self.settings_path.parent / "isolation")
+            if self.settings_path else Path.cwd() / "isolation"))
+        if sys.platform == "win32":
+            from phoenixwindows_isolation import (
+                WindowsIsolatedEnvironment)
+            from phoenixisolation import PermissionScopes
+            env = WindowsIsolatedEnvironment(
+                agent_id, data_root,
+                scopes=PermissionScopes(
+                    applications=list(payload.get("applications") or []),
+                    network=str(payload.get("network", "deny"))))
+        else:
+            from phoenixisolation import (
+                IsolationManager, IsolationSpec, PermissionScopes)
+            manager = IsolationManager(data_root)
+            env = manager.create(IsolationSpec(
+                agent_id=agent_id,
+                scopes=PermissionScopes(
+                    applications=list(
+                        payload.get("applications") or []),
+                    network=str(payload.get("network", "deny")))))
+            state = env.state()
+            self.isolation_envs[agent_id] = env
+            return {"ok": True, "agent_id": agent_id, "state": state}
+        state = env.start()
+        self.isolation_envs[agent_id] = env
+        return {"ok": True, "agent_id": agent_id, "state": state}
+
+    def isolation_command(self, action: str,
+                          payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("full",))
+        agent_id = str(payload.get("agent_id", "")).strip()
+        env = self.isolation_envs.get(agent_id)
+        if env is None:
+            raise ValueError("isolated agent not found")
+        if action == "launch":
+            return {"ok": True, "result": env.launch(
+                list(payload.get("argv") or []))}
+        if action == "windows":
+            return {"ok": True, "result": env.windows()}
+        if action == "stop":
+            env.stop()
+            del self.isolation_envs[agent_id]
+            return {"ok": True, "stopped": agent_id}
+        raise ValueError("unknown isolation action")
 
     def plan_cancel(self, reason: str = "manual cancel") -> Dict[str, Any]:
         self.require_scope(("voice", "control", "full"))
@@ -4142,10 +4313,13 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                 if parsed.path == "/state":
                     self._send_json(200, state.status())
                 elif parsed.path == "/windows":
+                    state.require_observation()
                     self._send_json(200, {"ok": True, "windows": state.backend.windows()})
                 elif parsed.path == "/elements":
+                    state.require_observation()
                     self._send_json(200, {"ok": True, "elements": state.backend.elements()})
                 elif parsed.path == "/find":
+                    state.require_observation()
                     query = urllib.parse.parse_qs(parsed.query)
                     self._send_json(
                         200,
@@ -4158,19 +4332,23 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                         },
                     )
                 elif parsed.path == "/active":
+                    state.require_observation()
                     self._send_json(
                         200, {"ok": True, "active_window": state.backend.active_window()}
                     )
                 elif parsed.path == "/elements_diff":
+                    state.require_observation()
                     self._send_json(200, state.elements_diff())
                 elif parsed.path == "/settings":
                     self._send_json(200, {"ok": True, "settings": dict(state.settings)})
                 elif parsed.path == "/context":
+                    state.require_observation()
                     query = urllib.parse.parse_qs(parsed.query)
                     self._send_json(
                         200, state.context_pack(query.get("goal", [""])[0])
                     )
                 elif parsed.path == "/tile_delta":
+                    state.require_observation()
                     query = urllib.parse.parse_qs(parsed.query)
                     self._send_json(
                         200,
@@ -4181,6 +4359,7 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                         ),
                     )
                 elif parsed.path == "/frame_delta":
+                    state.require_observation()
                     query = urllib.parse.parse_qs(parsed.query)
                     self._send_json(
                         200,
@@ -4189,6 +4368,7 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                         ),
                     )
                 elif parsed.path == "/stream":
+                    state.require_observation()
                     query = urllib.parse.parse_qs(parsed.query)
                     # Live desktop preview is observation only and must
                     # render while disarmed. Control stays armed gated.
@@ -4321,6 +4501,7 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                 elif parsed.path == "/microphone_state":
                     self._send_json(200, state.microphone_state())
                 elif parsed.path == "/visual_state":
+                    state.require_observation()
                     self._send_json(200, state.visual_state())
                 elif parsed.path == "/concurrent_state":
                     self._send_json(200, {"ok": True, "concurrent_runtime": state.concurrent_state(start=False)})
@@ -4329,8 +4510,10 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                 elif parsed.path == "/controller/tray":
                     self._send_json(200, {"ok": True, "tray": state.published_tray()})
                 elif parsed.path == "/temporal":
+                    state.require_observation()
                     self._send_json(200, {"ok": True, "temporal": state.visual_engine.temporal.state() if state.visual_engine else None})
                 elif parsed.path in ("/visual_stream", "/audio_stream"):
+                    state.require_observation()
                     query = urllib.parse.parse_qs(parsed.query)
                     seconds = float(query.get("seconds", ["10"])[0])
                     self.send_response(200)
@@ -4350,6 +4533,7 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                         except (BrokenPipeError, ConnectionResetError):
                             break
                 elif parsed.path == "/frame":
+                    state.require_observation()
                     query = urllib.parse.parse_qs(parsed.query)
                     max_width = int(query.get("max_width", ["1600"])[0])
                     if max_width < 320 or max_width > 3840:
@@ -4508,6 +4692,24 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                     else:
                         msg = session.publish_screen(payload.get("observation", {}))
                     result = {"ok": True, "message": msg, "session": session.state()}
+                elif parsed.path == "/microphone/start":
+                    result = state.microphone_start(payload)
+                elif parsed.path == "/microphone/stop":
+                    result = state.microphone_stop()
+                elif parsed.path == "/audio/interface":
+                    result = state.audio_interface_negotiate(payload)
+                elif parsed.path == "/playback/enqueue":
+                    result = state.playback_enqueue(payload)
+                elif parsed.path == "/playback/flush":
+                    result = state.playback_flush(payload)
+                elif parsed.path == "/isolation/start":
+                    result = state.isolation_start(payload)
+                elif parsed.path == "/isolation/launch":
+                    result = state.isolation_command("launch", payload)
+                elif parsed.path == "/isolation/windows":
+                    result = state.isolation_command("windows", payload)
+                elif parsed.path == "/isolation/stop":
+                    result = state.isolation_command("stop", payload)
                 elif parsed.path == "/clear_overlay":
                     state.backend.clear_overlay()
                     result = {"ok": True, "cleared": True}
@@ -4615,10 +4817,12 @@ def serve(args: argparse.Namespace) -> int:
     )
     if args.settings_file:
         settings_path = Path(args.settings_file).expanduser()
+        state.settings_path = settings_path
         if settings_path.exists():
             state.update_settings(json.loads(settings_path.read_text(encoding="utf-8-sig")))
     if args.privacy_file:
         privacy_path = Path(args.privacy_file).expanduser()
+        state.privacy_path = privacy_path
         if privacy_path.exists():
             privacy = json.loads(privacy_path.read_text(encoding="utf-8-sig"))
             state.set_privacy(
@@ -4659,6 +4863,9 @@ def serve(args: argparse.Namespace) -> int:
             print(json.dumps({"ok": True, "transport": transport}), flush=True)
         except Exception as exc:
             print(json.dumps({"ok": False, "transport_error": str(exc)}), flush=True)
+    overlay = state.start_cursor_overlay()
+    print(json.dumps({"ok": overlay.get("ok", False),
+                      "cursor_overlay": overlay}), flush=True)
     state.audit("started", {"backend": backend.name, "hosts": args.host, "port": args.port})
     try:
         while True:
@@ -4669,6 +4876,7 @@ def serve(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         state.disarm("server interrupted")
     finally:
+        state.stop_cursor_overlay()
         if state.transport_server is not None:
             state.transport_server.stop()
             state.transport_server = None

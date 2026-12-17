@@ -1,78 +1,463 @@
 #!/usr/bin/env python3
-import argparse, asyncio, base64, json, urllib.request
+"""Relay agent between the gated worker and the local Phoenix Vision app.
+
+Every blocking HTTP call runs in a worker thread. Every websocket send
+passes through one lock. Forwarded requests must match one exact method
+and path pair from the allowlist below.
+"""
+
+import argparse
+import asyncio
+import base64
+import itertools
+import json
+import random
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
-import websockets
+
+
+GET_ENGINE_ROUTES = (
+    "/health",
+    "/state",
+    "/windows",
+    "/elements",
+    "/find",
+    "/active",
+    "/elements_diff",
+    "/settings",
+    "/context",
+    "/tile_delta",
+    "/frame_delta",
+    "/audio_tokens",
+    "/agent/state",
+    "/agent/outbound",
+    "/microphone_state",
+    "/visual_state",
+    "/concurrent_state",
+    "/controller_state",
+    "/controller/tray",
+    "/temporal",
+    "/frame",
+)
+
+POST_ENGINE_ROUTES = (
+    "/arm",
+    "/disarm",
+    "/stop",
+    "/action",
+    "/batch",
+    "/speak",
+    "/listen",
+    "/privacy",
+    "/overlay",
+    "/wait_change",
+    "/settings",
+    "/browser",
+    "/assert",
+    "/verify_target",
+    "/calibration",
+    "/frame_pump/start",
+    "/frame_pump/stop",
+    "/speak/interrupt",
+    "/draw",
+    "/point",
+    "/visual_crop",
+    "/temporal_mark",
+    "/intent",
+    "/plan_cancel",
+    "/concurrent/start",
+    "/concurrent/stop",
+    "/concurrent/instruction",
+    "/concurrent/action",
+    "/concurrent/interrupt",
+    "/controller/instruction",
+    "/controller/action",
+    "/controller/interrupt",
+    "/controller/heartbeat",
+    "/controller/update_check",
+    "/controller/relay_health",
+    "/agent/message",
+    "/agent/observation",
+    "/clear_overlay",
+)
+
+# Streaming routes stay out on purpose. A relay request returns one whole
+# response, so an open ended stream can never finish through this path.
+ALLOWED_ROUTES = frozenset(
+    [("GET", "/")]
+    + [("GET", "/api" + route) for route in GET_ENGINE_ROUTES]
+    + [("POST", "/api" + route) for route in POST_ENGINE_ROUTES]
+)
+
+FORBIDDEN_QUERY_KEYS = frozenset(
+    ("token", "access_token", "gate", "authorization", "api_key", "password")
+)
+
+MAX_REQUEST_BYTES = 1024 * 1024
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+MAX_PENDING_REQUESTS = 32
+USER_AGENT = "Mozilla/5.0 PhoenixVision/1.0"
+
+
+def validate_route(method, raw_path):
+    """Return the path and query when the pair is allowed, else raise."""
+    if not isinstance(method, str) or not isinstance(raw_path, str):
+        raise ValueError("method and path must be text")
+    if not raw_path or raw_path != raw_path.strip():
+        raise ValueError("path is invalid")
+    if any(ord(char) < 32 or ord(char) == 127 for char in raw_path):
+        raise ValueError("path is invalid")
+    if "\\" in raw_path or "#" in raw_path:
+        raise ValueError("path is invalid")
+    parsed = urllib.parse.urlsplit(raw_path)
+    if parsed.scheme or parsed.netloc:
+        raise ValueError("path must stay local")
+    if not parsed.path.startswith("/") or parsed.path.startswith("//"):
+        raise ValueError("path is invalid")
+    if urllib.parse.unquote(parsed.path) != parsed.path:
+        raise ValueError("encoded paths are not accepted")
+    if (method, parsed.path) not in ALLOWED_ROUTES:
+        raise ValueError("route is not allowed")
+    for key, _value in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True):
+        if key.casefold() in FORBIDDEN_QUERY_KEYS:
+            raise ValueError("query credentials are not accepted")
+    if parsed.query:
+        return parsed.path + "?" + parsed.query
+    return parsed.path
+
+
+def is_allowed_route(method, raw_path):
+    try:
+        validate_route(method, raw_path)
+    except ValueError:
+        return False
+    return True
+
+
+def validate_loopback_base(value, label):
+    parsed = urllib.parse.urlsplit(value)
+    if parsed.scheme != "http":
+        raise ValueError(label + " must use http on this machine")
+    if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError(label + " must stay on this machine")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError(label + " is invalid")
+    if parsed.path not in ("", "/"):
+        raise ValueError(label + " must name only the local origin")
+    return value.rstrip("/")
+
+
+def validate_relay_url(value):
+    parsed = urllib.parse.urlsplit(value)
+    loopback = parsed.hostname in ("127.0.0.1", "localhost", "::1")
+    if parsed.scheme != "wss" and not (parsed.scheme == "ws" and loopback):
+        raise ValueError("relay must use wss")
+    if not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("relay is invalid")
+    if parsed.query or parsed.fragment:
+        raise ValueError("relay query values are not accepted")
+    base = value.rstrip("/")
+    if parsed.path.rstrip("/") == "/agent":
+        return base
+    return base + "/agent"
+
+
+def backoff_delay(attempt, cap=60.0):
+    base = min(cap, 0.5 * (2 ** min(attempt, 10)))
+    return base + random.uniform(0, base * 0.25)
+
+
+class RelaySender:
+    """One lock owns every websocket send from every task."""
+
+    def __init__(self, websocket):
+        self.websocket = websocket
+        self.lock = asyncio.Lock()
+
+    async def send_json(self, payload):
+        text = json.dumps(payload, separators=(",", ":"))
+        async with self.lock:
+            await self.websocket.send(text)
+
+
+def http_request(url, method="GET", data=None, headers=None, timeout=25):
+    """Blocking call. Callers always run this through asyncio.to_thread."""
+    request = urllib.request.Request(
+        url, data=data, method=method, headers=headers or {}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError("local response is too large")
+            return (
+                response.status,
+                body,
+                response.headers.get("content-type", "application/json"),
+            )
+    except urllib.error.HTTPError as error:
+        body = error.read(MAX_RESPONSE_BYTES + 1)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ValueError("local response is too large") from error
+        content_type = "application/json"
+        if error.headers is not None:
+            content_type = error.headers.get("content-type", content_type)
+        return error.code, body, content_type
+
+
+def response_payload(request_id, status, body, content_type):
+    main_type = (content_type or "application/json").split(";")[0].strip().lower()
+    text_types = (
+        "application/json",
+        "application/javascript",
+        "application/xml",
+        "text/html",
+        "text/plain",
+        "text/xml",
+    )
+    payload = {"id": request_id, "status": status, "content_type": content_type}
+    if main_type in text_types or main_type.startswith("text/"):
+        payload["body"] = body.decode(errors="replace")
+    else:
+        payload["body"] = base64.b64encode(body).decode("ascii")
+        payload["body_encoding"] = "base64"
+    return payload
+
+
+async def frame_loop(sender, engine_base, engine_headers, sequence):
+    attempt = 0
+    url = engine_base + "/frame?format=jpeg&quality=72&max_width=1280"
+    while True:
+        captured_at_ms = int(time.time() * 1000)
+        try:
+            _status, data, _content_type = await asyncio.to_thread(
+                http_request, url, "GET", None, engine_headers, 10
+            )
+        except Exception:
+            await asyncio.sleep(backoff_delay(attempt, cap=15))
+            attempt += 1
+            continue
+        attempt = 0
+        await sender.send_json(
+            {
+                "type": "frame",
+                "format": "jpeg",
+                "data": base64.b64encode(data).decode("ascii"),
+                "captured_at_ms": captured_at_ms,
+                "sequence": next(sequence),
+            }
+        )
+        await asyncio.sleep(0.05)
+
+
+async def audio_loop(sender, engine_base, engine_headers, sequence):
+    attempt = 0
+    url = engine_base + "/audio_tokens?seconds=2&require_wake=0"
+    while True:
+        captured_at_ms = int(time.time() * 1000)
+        try:
+            _status, body, _content_type = await asyncio.to_thread(
+                http_request, url, "GET", None, engine_headers, 10
+            )
+            payload = json.loads(body)
+            if not isinstance(payload, dict):
+                raise ValueError("audio payload is invalid")
+        except Exception:
+            await asyncio.sleep(backoff_delay(attempt, cap=30))
+            attempt += 1
+            continue
+        tokens = payload.get("tokens") or []
+        if tokens:
+            attempt = 0
+            await sender.send_json(
+                {
+                    "type": "audio_tokens",
+                    "tokens": tokens,
+                    "count": len(tokens),
+                    "transport": payload.get("transport", "pcm_stream"),
+                    "microphone": payload.get("microphone"),
+                    "acoustic_features_are_speech_tokens": False,
+                    "captured_at_ms": captured_at_ms,
+                    "sequence": next(sequence),
+                }
+            )
+            await asyncio.sleep(0.05)
+        elif not payload.get("available"):
+            await asyncio.sleep(backoff_delay(attempt, cap=30))
+            attempt += 1
+        else:
+            attempt = 0
+            await asyncio.sleep(0.25)
+
+
+async def handle_request(sender, local_base, message, semaphore):
+    request_id = message.get("id")
+    try:
+        method = message.get("method")
+        path = validate_route(method, message.get("path"))
+        body = message.get("body")
+        if body is None:
+            data = b"{}" if method == "POST" else None
+        elif isinstance(body, str):
+            data = body.encode("utf-8")
+            if method == "POST" and not data:
+                data = b"{}"
+        else:
+            raise ValueError("body must be text")
+        if data is not None and len(data) > MAX_REQUEST_BYTES:
+            raise ValueError("request body is too large")
+        content_type = message.get("content_type") or "application/json"
+        main_type = str(content_type).split(";")[0].strip().lower()
+        if method == "POST" and main_type != "application/json":
+            raise ValueError("content type is not allowed")
+        headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
+        async with semaphore:
+            status, response_body, response_type = await asyncio.to_thread(
+                http_request, local_base + path, method, data, headers, 25
+            )
+        await sender.send_json(
+            response_payload(request_id, status, response_body, response_type)
+        )
+    except ValueError as error:
+        await sender.send_json(
+            {
+                "id": request_id,
+                "status": 400,
+                "body": json.dumps({"ok": False, "error": str(error)}),
+                "content_type": "application/json",
+            }
+        )
+    except Exception as error:
+        await sender.send_json(
+            {
+                "id": request_id,
+                "status": 502,
+                "body": json.dumps({"ok": False, "error": str(error)}),
+                "content_type": "application/json",
+            }
+        )
+
+
+async def serve_connection(websocket, local_base, engine_base, engine_headers):
+    sender = RelaySender(websocket)
+    semaphore = asyncio.Semaphore(8)
+    background = {
+        asyncio.create_task(
+            frame_loop(sender, engine_base, engine_headers, itertools.count(1))
+        ),
+        asyncio.create_task(
+            audio_loop(sender, engine_base, engine_headers, itertools.count(1))
+        ),
+    }
+    pending = set()
+    receive_task = asyncio.create_task(websocket.recv())
+    try:
+        while True:
+            watched = background | pending | {receive_task}
+            done, _waiting = await asyncio.wait(
+                watched, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in done:
+                if task is receive_task:
+                    continue
+                if task in background:
+                    if task.cancelled():
+                        raise RuntimeError("a relay stream task stopped")
+                    error = task.exception()
+                    if error is not None:
+                        raise error
+                    raise RuntimeError("a relay stream task stopped")
+                if not task.cancelled() and task.exception() is not None:
+                    raise task.exception()
+            pending = {task for task in pending if not task.done()}
+            if receive_task not in done:
+                continue
+            raw = receive_task.result()
+            receive_task = asyncio.create_task(websocket.recv())
+            try:
+                message = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(message, dict) or not message.get("id"):
+                continue
+            if len(pending) >= MAX_PENDING_REQUESTS:
+                await sender.send_json(
+                    {
+                        "id": message["id"],
+                        "status": 503,
+                        "body": json.dumps(
+                            {"ok": False, "error": "too many pending requests"}
+                        ),
+                        "content_type": "application/json",
+                    }
+                )
+                continue
+            task = asyncio.create_task(
+                handle_request(sender, local_base, message, semaphore)
+            )
+            pending.add(task)
+    finally:
+        receive_task.cancel()
+        for task in background | pending:
+            task.cancel()
+        await asyncio.gather(
+            receive_task, *(background | pending), return_exceptions=True
+        )
+
 
 async def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--relay', required=True)
-    parser.add_argument('--token-file', required=True)
-    parser.add_argument('--local', default='http://127.0.0.1:8766')
-    parser.add_argument('--engine-token-file', required=True)
+    parser.add_argument("--relay", required=True)
+    parser.add_argument("--token-file", required=True)
+    parser.add_argument("--local", default="http://127.0.0.1:8766")
+    parser.add_argument("--engine", default="http://127.0.0.1:8765")
+    parser.add_argument("--engine-token-file", required=True)
     args = parser.parse_args()
-    gate = Path(args.token_file).read_text(encoding='utf-8-sig').strip()
-    engine_token = Path(args.engine_token_file).read_text(encoding='utf-8-sig').strip()
-    headers = {'Authorization': 'Bearer ' + gate, 'User-Agent': 'Mozilla/5.0 PhoenixVision/1.0'}
-    engine_headers = {'Authorization': 'Bearer ' + engine_token, 'User-Agent': 'Mozilla/5.0 PhoenixVision/1.0'}
-    async with websockets.connect(args.relay.rstrip('/') + '/agent', additional_headers=headers, ping_interval=10, ping_timeout=20) as ws:
-        async def frames():
-            backoff = 1
-            while True:
-                try:
-                    req = urllib.request.Request('http://127.0.0.1:8765/frame?format=jpeg&quality=72&max_width=1280', headers=engine_headers)
-                    with urllib.request.urlopen(req, timeout=10) as response:
-                        data = response.read()
-                    await ws.send(json.dumps({'type':'frame','format':'jpeg','data':base64.b64encode(data).decode()}))
-                    backoff = 1
-                except Exception:
-                    await asyncio.sleep(backoff)
-                    backoff = min(15, backoff * 2)
-                    continue
-                await asyncio.sleep(0.05)
-        async def audio_tokens():
-            backoff = 1
-            while True:
-                try:
-                    req = urllib.request.Request('http://127.0.0.1:8765/audio_tokens?seconds=2&require_wake=0', headers=engine_headers)
-                    with urllib.request.urlopen(req, timeout=10) as response:
-                        payload = json.loads(response.read())
-                    tokens = payload.get('tokens') or []
-                    if tokens:
-                        await ws.send(json.dumps({
-                            'type': 'audio_tokens',
-                            'tokens': tokens,
-                            'count': len(tokens),
-                            'transport': payload.get('transport', 'pcm_stream'),
-                            'microphone': payload.get('microphone'),
-                            'acoustic_features_are_speech_tokens': False,
-                        }))
-                        backoff = 1
-                    elif not payload.get('available'):
-                        # Microphone missing or muted. Exact error rides
-                        # in payload, back off instead of polling spam.
-                        await asyncio.sleep(backoff)
-                        backoff = min(30, backoff * 2)
-                    else:
-                        await asyncio.sleep(0.25)
-                except Exception:
-                    await asyncio.sleep(backoff)
-                    backoff = min(30, backoff * 2)
-        task = asyncio.create_task(frames())
-        audio_task = asyncio.create_task(audio_tokens())
+
+    relay_url = validate_relay_url(args.relay)
+    local_base = validate_loopback_base(args.local, "local")
+    engine_base = validate_loopback_base(args.engine, "engine")
+    gate = Path(args.token_file).read_text(encoding="utf-8-sig").strip()
+    engine_token = Path(args.engine_token_file).read_text(
+        encoding="utf-8-sig"
+    ).strip()
+    if not gate or not engine_token:
+        raise ValueError("token files must not be empty")
+    headers = {"Authorization": "Bearer " + gate, "User-Agent": USER_AGENT}
+    engine_headers = {
+        "Authorization": "Bearer " + engine_token,
+        "User-Agent": USER_AGENT,
+    }
+
+    import websockets
+
+    attempt = 0
+    while True:
+        connected_at = None
         try:
-            async for raw in ws:
-                msg = json.loads(raw)
-                if not msg.get('id'):
-                    continue
-                try:
-                    data = msg.get('body').encode() if msg.get('body') else None
-                    req = urllib.request.Request(args.local + msg['path'], data=data, method=msg['method'], headers={'Content-Type': msg.get('content_type') or 'application/json'})
-                    with urllib.request.urlopen(req, timeout=25) as response:
-                        body = response.read().decode(errors='replace')
-                        await ws.send(json.dumps({'id':msg['id'],'status':response.status,'body':body,'content_type':response.headers.get('content-type','application/json')}))
-                except Exception as exc:
-                    await ws.send(json.dumps({'id':msg['id'],'status':502,'body':json.dumps({'ok':False,'error':str(exc)}),'content_type':'application/json'}))
-        finally:
-            task.cancel(); audio_task.cancel()
-if __name__ == '__main__':
+            async with websockets.connect(
+                relay_url,
+                additional_headers=headers,
+                ping_interval=10,
+                ping_timeout=20,
+                max_size=MAX_RESPONSE_BYTES,
+            ) as websocket:
+                connected_at = time.monotonic()
+                await serve_connection(
+                    websocket, local_base, engine_base, engine_headers
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+        if connected_at is not None and time.monotonic() - connected_at >= 30:
+            attempt = 0
+        await asyncio.sleep(backoff_delay(attempt, cap=60))
+        attempt += 1
+
+
+if __name__ == "__main__":
     asyncio.run(main())

@@ -28,11 +28,13 @@ class ControllerTests(unittest.TestCase):
 
     def test_priority_order(self):
         self.controller.arm(mode="drive")
+        self.controller.note_frame()
         self.controller.schedule("Background tidy", "observe", priority="background")
         self.controller.schedule("User click", "click", priority="user", payload={"x": 10, "y": 20})
         self.controller.schedule("Correction click", "click", priority="correction")
         results = self.controller.drain()
         self.assertEqual([item["action"] for item in results], ["Correction click", "User click", "Background tidy"])
+        self.assertEqual(self.executed, ["Correction click", "User click", "Background tidy"])
 
     def test_interrupt_drops_queue_and_voice_stop(self):
         self.controller.arm(mode="drive")
@@ -119,6 +121,82 @@ class ControllerTests(unittest.TestCase):
 
     def test_version(self):
         self.assertEqual(pc.VERSION, "5.0.1")
+
+    def test_bounded_queue_and_idempotent_schedule(self):
+        controller = pc.PersistentController(
+            Path(self.tmp.name) / "bounded.json",
+            executor=lambda action: {"ok": True}, queue_capacity=3)
+        controller.arm(mode="drive")
+        controller.note_frame()
+        first = controller.schedule(
+            "First", "click", priority="background",
+            payload={"x": 1, "y": 1, "idempotency_key": "same"})
+        duplicate = controller.schedule(
+            "First again", "click", priority="background",
+            payload={"x": 1, "y": 1, "idempotency_key": "same"})
+        self.assertIs(duplicate, first)
+        controller.schedule("Second", "click", priority="background")
+        controller.schedule("Third", "click", priority="background")
+        dropped = controller.schedule(
+            "Fourth", "click", priority="background")
+        self.assertFalse(dropped.accepted)
+        self.assertEqual(controller.health()["queue_depth"], 3)
+        urgent = controller.schedule("Stop work", "observe", priority="stop")
+        self.assertTrue(urgent.accepted)
+        self.assertEqual(controller.health()["queue_depth"], 3)
+        self.assertEqual(
+            controller.metrics.snapshot()["counters"]
+            ["actions_dropped_queue_full"], 1)
+
+    def test_measured_frame_age_cannot_be_lowered(self):
+        self.controller.arm(mode="drive")
+        self.controller.note_frame(
+            captured_monotonic_ms=pc._monotonic_ms() - 1000)
+        self.controller.schedule("Old click", "click", payload={"x": 1, "y": 2})
+        result = self.controller.run_next(frame_age_ms=1)
+        self.assertEqual(result["refused"], "stale_frame")
+        self.assertGreater(result["frame_age_ms"], 750)
+        self.assertEqual(self.executed, [])
+        self.controller.schedule("Unknown click", "click")
+        result = self.controller.run_next(frame_age_ms=0)
+        self.assertEqual(result["refused"], "stale_frame")
+
+    def test_guide_holds_all_actions_and_persists_held_state(self):
+        for kind in ("point", "observe", "click", "type"):
+            self.controller.schedule("Held " + kind, kind)
+        result = self.controller.run_next()
+        self.assertTrue(result["held"])
+        self.assertEqual(result["held_depth"], 4)
+        health = self.controller.health()
+        self.assertEqual(health["held_depth"], 4)
+        self.assertIsNotNone(health["held_action"])
+        restored = pc.PersistentController(self.state)
+        self.assertFalse(restored.armed)
+        self.assertEqual(restored.health()["queue_depth"], 4)
+        self.assertEqual(restored.health()["held_depth"], 4)
+        self.assertEqual(self.executed, [])
+
+    def test_correction_is_idempotent(self):
+        self.controller.arm(mode="drive")
+        self.controller.note_frame()
+        self.controller.schedule(
+            "Wrong tool", "click", expect="Missing Label")
+        failed = self.controller.run_next()
+        self.assertEqual(failed["correction_queued"], "Wrong tool")
+        correction = self.controller.run_next()
+        self.assertFalse(correction["verified"])
+        self.assertIsNone(correction["correction_queued"])
+        self.assertEqual(self.controller.health()["queue_depth"], 0)
+        self.assertEqual(self.controller.drain(), [])
+        self.assertEqual(self.executed, ["Wrong tool", "Wrong tool"])
+
+    def test_arm_scope_cannot_bypass_guide(self):
+        health = self.controller.arm(scope="view", mode="drive")
+        self.assertEqual(health["mode"], "guide")
+        self.controller.schedule("Point", "point")
+        self.assertTrue(self.controller.run_next()["held"])
+        with self.assertRaises(ValueError):
+            self.controller.arm(scope="control", full_takeover=True)
 
 
 class BridgeControllerIntegrationTests(unittest.TestCase):
@@ -239,6 +317,7 @@ class BridgeControllerIntegrationTests(unittest.TestCase):
 
         controller = pc.PersistentController(Path(self.tmp.name) / "slow.json", executor=slow)
         controller.arm(mode="drive")
+        controller.note_frame()
         controller.schedule("Slow click", "click")
         outcome = {}
         worker = threading.Thread(target=lambda: outcome.update(controller.run_next()))

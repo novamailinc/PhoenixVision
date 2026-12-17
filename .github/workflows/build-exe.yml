@@ -1,4 +1,4 @@
-name: Build Phoenix Vision EXE
+name: Build Phoenix Vision
 on:
   workflow_dispatch:
   push:
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: write
 jobs:
-  build:
+  build-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,17 +47,71 @@ jobs:
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
-          name: PhoenixVision
+          name: PhoenixVision-windows
           path: dist/PhoenixVision.exe
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libportaudio2 libx11-6 libxtst6 libxext6 libxdamage1 libxfixes3
+          python -m pip install --upgrade pip pillow numpy websockets sounddevice python-xlib pyautogui playwright
+      - name: Test Phoenix Vision
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" python -m unittest discover -s tests
+      - name: Build DEB
+        run: bash packaging/build_deb.sh dist
+      - name: Install DEB and smoke test
+        run: |
+          sudo apt-get install -y ./dist/phoenix-vision_*_amd64.deb
+          dpkg -s phoenix-vision
+          export PHOENIX_HOME="$(mktemp -d)"
+          export PHOENIX_NO_BROWSER=1
+          xvfb-run -a -s "-screen 0 1920x1080x24" bash -c '
+            phoenix-vision > /tmp/phoenix-linux.log 2>&1 &
+            pid=$!
+            trap "kill $pid || true" EXIT
+            for i in $(seq 1 60); do
+              curl -fsS http://127.0.0.1:8766/ -o /tmp/console.html && break
+              sleep 0.5
+            done
+            grep -q "Phoenix Vision" /tmp/console.html
+            curl -fsS "http://127.0.0.1:8766/api/audio_tokens?seconds=1&require_wake=0" -o /tmp/audio.json
+            cat /tmp/audio.json
+            curl -fsS "http://127.0.0.1:8766/api/stream?seconds=1&fps=5&width=640&quality=60" -o /tmp/preview.bin
+            test "$(stat -c%s /tmp/preview.bin)" -gt 100
+            curl -fsS http://127.0.0.1:8766/api/state -o /tmp/state.json
+            python3 -c "import json;s=json.load(open(\"/tmp/state.json\"));assert s[\"version\"]==\"5.0.1\",s;assert s[\"armed\"] is False,s;print(\"linux state ok\",s[\"version\"],\"disarmed\")"
+            cat /tmp/phoenix-linux.log
+          '
+      - name: Upload DEB
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhoenixVision-linux
+          path: dist/phoenix-vision_*_amd64.deb
+  release:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v5.0.1
           name: Phoenix Vision 5.0.1
           body: |
-            Phoenix Vision 5.0.1 fixes the PC defects from live logs.
+            Phoenix Vision 5.0.1 rectifies every section and fixes the PC defects from live logs.
+            Windows PhoenixVision.exe and Linux phoenix-vision DEB both built and smoke tested in Actions.
             Audio relay route aligned, real microphone PCM streams to relay, no repeated 404.
             Live entire desktop preview renders while disarmed, control stays armed gated.
             Routine successful polls no longer flood the console log.
-            Download only PhoenixVision.exe. It starts disarmed.
-          files: dist/PhoenixVision.exe
+            Download only the file for your computer. It starts disarmed.
+          files: |
+            artifacts/PhoenixVision-windows/PhoenixVision.exe
+            artifacts/PhoenixVision-linux/phoenix-vision_*_amd64.deb

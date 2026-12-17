@@ -257,6 +257,7 @@ class PhoenixVisionTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 401)
 
     def test_audio_tokens_route_returns_real_pcm_chunks(self):
+        self.state.settings["observation_enabled"] = True
         class FakeCapture:
             running = True
 
@@ -278,6 +279,7 @@ class PhoenixVisionTests(unittest.TestCase):
         self.assertTrue(token["pcm_base64"])
 
     def test_audio_tokens_route_never_404_when_microphone_missing(self):
+        self.state.settings["observation_enabled"] = True
         class BrokenCapture:
             running = False
 
@@ -296,12 +298,22 @@ class PhoenixVisionTests(unittest.TestCase):
         self.assertIn("no microphone", payload["error"])
 
     def test_preview_stream_renders_while_disarmed(self):
+        self.state.settings["observation_enabled"] = True
         self.assertFalse(self.state.armed)
         headers, body = self.client.request(
             "GET", "/stream?seconds=1&fps=5&width=640&quality=60")
         self.assertIn("multipart", headers.get("Content-Type", ""))
         self.assertIn(b"phoenixvisionframe", body)
         self.assertTrue(b"\xff\xd8" in body or b"\x89PNG" in body)
+
+    def test_observation_refused_without_grant(self):
+        self.assertFalse(self.state.settings["observation_enabled"])
+        payload = self.client.json(
+            "GET", "/audio_tokens?seconds=1&require_wake=0")
+        self.assertFalse(payload["available"])
+        self.assertIn("observation", payload["error"])
+        with self.assertRaises(RuntimeError):
+            self.client.json("GET", "/windows")
 
     def test_routine_poll_logs_suppressed_errors_kept(self):
         self.assertTrue(http_log_suppressed(

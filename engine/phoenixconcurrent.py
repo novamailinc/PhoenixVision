@@ -22,6 +22,7 @@ import heapq
 import inspect
 import itertools
 import json
+import math
 import threading
 import time
 from collections import deque
@@ -59,7 +60,7 @@ REVERSIBLE_TYPES = {
     "point",
     "scroll",
     "focus_window",
-    "browser",
+    "launch_app",
     "wait",
     "wait_change",
     "pixel",
@@ -68,9 +69,54 @@ REVERSIBLE_TYPES = {
     "draw",
     "clear_overlay",
     "overlay",
+    "zoom",
+    "screenshot",
+    "crop",
+    "mouse_up",
+    "key_up",
 }
-STOP_WORDS = ("stop phoenix", "phoenix stop", "cancel phoenix", "pause phoenix")
-DIRECTION_WORDS = ("no wait", "wait no", "instead", "scratch that", "forget that", "change of plan")
+KNOWN_ACTION_TYPES = REVERSIBLE_TYPES | RISKY_TYPES | {
+    "click",
+    "click_element",
+    "double_click",
+    "drag",
+    "type",
+    "type_text",
+    "insert_text",
+    "key",
+    "press_key",
+    "hotkey",
+    "paste",
+    "clipboard_set",
+    "mouse_down",
+    "key_down",
+    "window",
+    "browser",
+    "locate_template",
+}
+COORDINATE_TYPES = {
+    "move", "hover", "point", "scroll", "click", "double_click",
+    "drag", "mouse_down", "pixel", "overlay", "crop", "zoom",
+}
+FRAME_REQUIRED_TYPES = COORDINATE_TYPES | {
+    "click_element", "type", "type_text", "insert_text", "key",
+    "press_key", "hotkey", "paste", "clipboard_set", "key_down",
+    "locate_template",
+}
+def _frame_required(action: Dict[str, Any]) -> bool:
+    action_type = str(action.get("type", "")).lower().strip()
+    if action_type in FRAME_REQUIRED_TYPES:
+        return True
+    if action_type == "browser":
+        return str(action.get("action", "")).lower().strip() not in (
+            "open", "navigate", "back", "forward", "reload",
+            "screenshot", "text", "elements", "")
+    return False
+
+
+STOP_WORDS = ("stop", "cancel", "pause", "stop phoenix",
+              "phoenix stop", "cancel phoenix", "pause phoenix",
+              "emergency stop")
 
 
 def monotonic_ms() -> float:
@@ -287,6 +333,21 @@ class LatestVisualState:
     def update(self, event: Event) -> Dict[str, Any]:
         with self.lock:
             previous = self.latest
+            if previous is not None:
+                captured = event.captured_monotonic_ms
+                previous_captured = previous.captured_monotonic_ms
+                if captured is not None and previous_captured is not None \
+                        and captured < previous_captured:
+                    return {"summary": self._summary(previous),
+                            "changed": False, "stale": True,
+                            "previous_sequence": previous.sequence}
+                if event.sequence <= previous.sequence \
+                        and captured is not None \
+                        and previous_captured is not None \
+                        and captured <= previous_captured:
+                    return {"summary": self._summary(previous),
+                            "changed": False, "stale": True,
+                            "previous_sequence": previous.sequence}
             self.latest = event
             self.frames_seen += 1
             summary = self._summary(event)
@@ -297,6 +358,7 @@ class LatestVisualState:
                 self.result = None
             elif phase == "transition":
                 self.transition.append(summary)
+                del self.transition[:-128]
                 self.transitions_seen += 1
             elif phase == "result":
                 self.result = summary
@@ -365,11 +427,18 @@ class ActionProposal:
     max_retries: int = 2
     created_monotonic_ms: float = field(default_factory=monotonic_ms)
     id: str = ""
+    signature: str = ""
 
     def frame_age_ms(self) -> Optional[float]:
-        if self.frame_captured_monotonic_ms is None:
+        captured = self.frame_captured_monotonic_ms
+        if captured is None or isinstance(captured, bool) \
+                or not isinstance(captured, (int, float)) \
+                or not math.isfinite(float(captured)):
             return None
-        return max(0.0, monotonic_ms() - self.frame_captured_monotonic_ms)
+        age = monotonic_ms() - float(captured)
+        if age < 0:
+            return None
+        return age
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -396,7 +465,12 @@ class SafetyController:
         max_frame_age_ms: float = 750.0,
         blocked_terms: Sequence[str] = (),
     ) -> None:
-        self.mode = mode
+        self.set_mode(mode)
+        if isinstance(max_frame_age_ms, bool) \
+                or not isinstance(max_frame_age_ms, (int, float)) \
+                or not math.isfinite(float(max_frame_age_ms)) \
+                or not 1.0 <= float(max_frame_age_ms) <= 60000.0:
+            raise ValueError("max frame age is invalid")
         self.max_frame_age_ms = float(max_frame_age_ms)
         self.blocked_terms = [str(term).lower() for term in blocked_terms if str(term).strip()]
         self.checked = 0
@@ -419,38 +493,84 @@ class SafetyController:
         final_instruction: bool,
         latest_labels: Sequence[str] = (),
     ) -> Dict[str, Any]:
+        """Judge an action from its type and measured frame only.
+
+        Fields supplied inside the action cannot lower risk, claim
+        reversibility, invent a fresh frame, claim a generation or
+        approve themselves. A supplied high risk marker can only make
+        the decision stricter.
+        """
         self.checked += 1
-        action_type = str(proposal.action.get("type", "")).lower().strip()
-        text = json.dumps(proposal.action, sort_keys=True).lower()
+        action = proposal.action if isinstance(proposal.action, dict) else {}
+        action_type = str(action.get("type", "")).lower().strip()
+        text = json.dumps(action, sort_keys=True, default=str).lower()
+        compact_text = "".join(ch for ch in text if ch.isalnum())
         reason = ""
         decision = "allow"
-        if proposal.generation and proposal.generation < current_generation:
+        age = proposal.frame_age_ms()
+        labels = [str(label).strip().lower()
+                  for label in list(latest_labels)[:200]]
+        if proposal.generation != current_generation:
             decision, reason = "reject", "superseded generation"
-        elif not action_type:
-            decision, reason = "reject", "missing action type"
-        elif any(term in text for term in self.blocked_terms):
+        elif action_type not in KNOWN_ACTION_TYPES:
+            decision, reason = "reject", "unknown action type"
+        elif any("".join(ch for ch in term if ch.isalnum()) in compact_text
+                 for term in self.blocked_terms if term):
             decision, reason = "reject", "blocked term"
         elif self.mode in ("dry_run", "guide"):
             decision, reason = "reject", self.mode + " never executes"
         else:
-            age = proposal.frame_age_ms()
-            needs_fresh = action_type in ("click", "click_element", "drag", "type", "key", "mouse_down")
-            if needs_fresh and age is not None and age > self.max_frame_age_ms:
-                decision, reason = "reject", "frame too old for action"
-                self.stale_rejected += 1
+            coordinate_fields = []
+            if action_type == "drag":
+                coordinate_fields = ["start_x", "start_y", "end_x", "end_y"]
+            elif action_type in COORDINATE_TYPES:
+                coordinate_fields = ["x", "y"]
+            if action_type == "mouse_down" and "x" not in action \
+                    and "y" not in action:
+                coordinate_fields = []
+            for field in coordinate_fields:
+                value = action.get(field)
+                if isinstance(value, bool) \
+                        or not isinstance(value, (int, float)) \
+                        or not math.isfinite(float(value)) \
+                        or not -100000.0 <= float(value) <= 100000.0:
+                    decision, reason = "reject", "coordinates are invalid"
+                    break
+            if decision == "allow" and _frame_required(action):
+                if age is None:
+                    decision, reason = "reject", "frame time is missing or invalid"
+                    self.stale_rejected += 1
+                elif age > self.max_frame_age_ms:
+                    decision, reason = "reject", "frame too old for action"
+                    self.stale_rejected += 1
+            nested = str(action.get("action", "")).lower().strip()
+            browser_risky = action_type == "browser" and nested not in (
+                "open", "navigate", "back", "forward", "reload",
+                "screenshot", "text", "elements", "")
+            window_risky = action_type == "window" and nested == "close"
             destructive = action_type in RISKY_TYPES - {"launch_app"}
-            risky = destructive or (
-                str(proposal.action.get("risk", "")).lower() == "high"
-                and not bool(proposal.action.get("reversible"))
-            )
-            reversible = action_type in REVERSIBLE_TYPES or bool(proposal.action.get("reversible"))
-            if decision == "allow" and risky and self.mode != "full_takeover" and not final_instruction:
+            risky = bool(destructive or browser_risky or window_risky
+                         or str(action.get("risk", "")).lower() == "high")
+            reversible = action_type in REVERSIBLE_TYPES or (
+                action_type == "browser" and not browser_risky)
+            if decision == "allow" and risky \
+                    and self.mode != "full_takeover" \
+                    and not final_instruction:
                 decision, reason = "wait_final", "risky action waits for final instruction"
-            elif decision == "allow" and not final_instruction and self.mode in ("background", "drive") and not reversible:
+            elif decision == "allow" and not final_instruction \
+                    and self.mode in ("background", "drive") \
+                    and not reversible:
                 decision, reason = "wait_final", "early action is not reversible"
-            elif decision == "allow" and proposal.action.get("requires_label"):
-                required = str(proposal.action["requires_label"]).lower()
-                if required not in [str(label).lower() for label in latest_labels]:
+            if decision == "allow":
+                required = ""
+                if action_type == "click_element":
+                    required = str(action.get("requires_label")
+                                   or action.get("name") or "").strip().lower()
+                    if not required:
+                        decision, reason = "reject", "required control is unnamed"
+                elif action.get("requires_label"):
+                    required = str(action["requires_label"]).strip().lower()
+                if required and required not in labels:
                     decision, reason = "reject", "required control not visible in latest frame"
         if decision == "allow":
             self.allowed += 1
@@ -464,7 +584,7 @@ class SafetyController:
             "action_type": action_type,
             "instruction_id": proposal.instruction_id,
             "generation": proposal.generation,
-            "frame_age_ms": round(proposal.frame_age_ms(), 3) if proposal.frame_age_ms() is not None else None,
+            "frame_age_ms": round(age, 3) if age is not None else None,
         }
         self.reasons.append(record)
         return record
@@ -603,6 +723,10 @@ class Observer:
             deadline_monotonic_ms=monotonic_ms() + max(50.0, proposal.verify_timeout_ms),
             before_sequence=latest.sequence if latest else 0,
         )
+        while len(self.pending) >= 256:
+            oldest = next(iter(self.pending))
+            self.pending.pop(oldest, None)
+            self.failed += 1
         self.pending[proposal.id] = verification
         return verification
 
@@ -662,6 +786,8 @@ class Observer:
             "saw_transition": verification.saw_transition,
             "elapsed_ms": round(verification.finished_monotonic_ms - verification.started_monotonic_ms, 3),
             "retry": verification.proposal.retry,
+            "frame_sequence": verification.proposal.frame_sequence,
+            "frame_captured_monotonic_ms": verification.proposal.frame_captured_monotonic_ms,
         }
         if result == "failed" and verification.proposal.correction and verification.proposal.retry < verification.proposal.max_retries:
             self.corrections += 1
@@ -752,6 +878,7 @@ class ConcurrentRuntime:
         self.generation = 0
         self.current_instruction: Dict[str, Any] = {}
         self.final_instruction_ids: set = set()
+        self._final_instruction_order: Deque[str] = deque(maxlen=256)
         self.proposed_signatures: Deque[str] = deque(maxlen=512)
         self.latest_audio: Optional[Event] = None
         self.last_model_wake_ms = 0.0
@@ -796,6 +923,10 @@ class ConcurrentRuntime:
             await queue.put(event)
 
     def subscribe(self, capacity: int = 64) -> BoundedEventQueue:
+        self.subscribers = [queue for queue in self.subscribers
+                            if not queue.closed]
+        if len(self.subscribers) >= 32:
+            raise ValueError("subscriber limit reached")
         queue = BoundedEventQueue("subscriber", capacity, "latest")
         self.subscribers.append(queue)
         return queue
@@ -888,24 +1019,50 @@ class ConcurrentRuntime:
             self._log("audio_error", {"error": str(exc)[:300]})
 
     async def feed_frame(self, payload: Dict[str, Any]) -> Event:
+        if not isinstance(payload, dict):
+            raise ValueError("frame payload must be an object")
+        now = monotonic_ms()
         captured = payload.get("captured_monotonic_ms")
+        if captured is None:
+            captured_value = now
+        elif isinstance(captured, bool) \
+                or not isinstance(captured, (int, float)) \
+                or not math.isfinite(float(captured)) \
+                or float(captured) > now:
+            raise ValueError("frame capture time is invalid")
+        else:
+            captured_value = float(captured)
+        sequence = payload.get("sequence")
+        if sequence is None:
+            sequence_value = self._next_sequence()
+        elif isinstance(sequence, bool) or not isinstance(sequence, int) \
+                or sequence < 0:
+            raise ValueError("frame sequence is invalid")
+        else:
+            sequence_value = sequence
+        clean = dict(payload)
+        labels = clean.get("labels", [])
+        clean["labels"] = [str(label)[:512] for label in labels[:200]] \
+            if isinstance(labels, list) else []
         event = Event(
             kind="frame",
-            payload=dict(payload),
+            payload=clean,
             source="screen_capture",
             generation=self.generation,
-            sequence=int(payload.get("sequence") or self._next_sequence()),
-            captured_monotonic_ms=float(captured) if captured is not None else monotonic_ms(),
+            sequence=sequence_value,
+            captured_monotonic_ms=captured_value,
         )
         update = self.visual.update(event)
         event.payload["changed"] = update["changed"]
+        if update.get("stale"):
+            event.payload["stale"] = True
+            return event
         if self.model_busy or self.action_busy:
             self.metrics["overlap_events"] += 1
         await self.visual_queue.put(event)
         await self.observer_queue.put(event)
         if self.current_instruction:
             labels = tuple(str(label) for label in event.payload.get("labels", []))
-            now = monotonic_ms()
             if labels != self.last_wake_labels or now - self.last_model_wake_ms >= 250:
                 self.last_wake_labels = labels
                 self.last_model_wake_ms = now
@@ -913,30 +1070,57 @@ class ConcurrentRuntime:
         return event
 
     async def feed_audio(self, payload: Dict[str, Any]) -> Event:
+        if not isinstance(payload, dict):
+            raise ValueError("audio payload must be an object")
+        now = monotonic_ms()
+        captured = payload.get("captured_monotonic_ms")
+        if captured is None:
+            captured_value = now
+        elif isinstance(captured, bool) \
+                or not isinstance(captured, (int, float)) \
+                or not math.isfinite(float(captured)) \
+                or float(captured) > now:
+            raise ValueError("audio capture time is invalid")
+        else:
+            captured_value = float(captured)
         event = Event(
-            kind=str(payload.get("event", "audio")),
+            kind=str(payload.get("event", "audio"))[:64],
             payload=dict(payload),
             source="audio_capture",
             generation=self.generation,
             sequence=self._next_sequence(),
-            captured_monotonic_ms=float(payload["captured_monotonic_ms"]) if payload.get("captured_monotonic_ms") else monotonic_ms(),
+            captured_monotonic_ms=captured_value,
         )
         self.latest_audio = event
         if self.model_busy or self.action_busy:
             self.metrics["overlap_events"] += 1
         await self.audio_queue.put(event)
-        text = str(payload.get("text", "")).strip()
-        if text:
+        text = payload.get("text", "")
+        if isinstance(text, str) and text.strip():
+            priority = payload.get("priority", PRIORITY_USER)
+            if isinstance(priority, bool) or not isinstance(priority, int):
+                priority = PRIORITY_USER
             await self.submit_instruction(
                 text,
                 partial=bool(payload.get("partial", event.kind == "partial")),
                 actions=payload.get("actions") if isinstance(payload.get("actions"), list) else None,
-                priority=int(payload.get("priority", PRIORITY_USER)),
+                priority=max(PRIORITY_USER, min(PRIORITY_BACKGROUND, priority)),
                 source="audio",
             )
-        elif payload.get("barge_in"):
+        elif payload.get("barge_in") is True:
             await self.barge_in("audio barge in")
         return event
+
+    def _mark_final(self, instruction_id: str, partial: bool) -> None:
+        if partial:
+            self.final_instruction_ids.discard(instruction_id)
+            return
+        if instruction_id not in self.final_instruction_ids:
+            if len(self._final_instruction_order) >= 256:
+                oldest = self._final_instruction_order.popleft()
+                self.final_instruction_ids.discard(oldest)
+            self._final_instruction_order.append(instruction_id)
+        self.final_instruction_ids.add(instruction_id)
 
     async def submit_instruction(
         self,
@@ -948,14 +1132,27 @@ class ConcurrentRuntime:
         source: str = "user",
         instruction_id: str = "",
     ) -> Dict[str, Any]:
-        cleaned = " ".join(str(text).strip().split())
+        if not isinstance(text, str) or len(text) > 20000 \
+                or not isinstance(partial, bool) \
+                or not isinstance(source, str) or len(source) > 64 \
+                or not isinstance(instruction_id, str) \
+                or len(instruction_id) > 256:
+            raise ValueError("instruction fields are invalid")
+        if actions is not None and (
+                not isinstance(actions, Sequence)
+                or isinstance(actions, (str, bytes))
+                or len(actions) > 64
+                or any(not isinstance(action, dict) for action in actions)):
+            raise ValueError("instruction actions are invalid")
+        if isinstance(priority, bool) or not isinstance(priority, int):
+            raise ValueError("instruction priority is invalid")
+        priority = max(PRIORITY_USER, min(PRIORITY_BACKGROUND, priority))
+        cleaned = " ".join(text.strip().split())
         if not cleaned and not actions:
             raise ValueError("instruction text or actions are required")
-        lowered = cleaned.lower()
-        if any(phrase in lowered for phrase in STOP_WORDS) or lowered in ("stop", "cancel", "pause"):
+        lowered = cleaned.lower().strip(".!")
+        if lowered in STOP_WORDS:
             return await self.interrupt("stop instruction")
-        if any(phrase in lowered for phrase in DIRECTION_WORDS):
-            await self.barge_in("direction change")
         busy = self.model_busy or self.action_busy or self.scheduler.qsize() > 0 or len(self.observer.pending) > 0
         if busy and self.current_instruction:
             self.metrics["next_instruction_while_busy"] += 1
@@ -983,8 +1180,7 @@ class ConcurrentRuntime:
             "received_epoch": time.time(),
             "received_monotonic_ms": monotonic_ms(),
         }
-        if not partial:
-            self.final_instruction_ids.add(instruction_id)
+        self._mark_final(instruction_id, partial)
         self.metrics["instructions"] += 1
         if partial:
             self.metrics["partial_instructions"] += 1
@@ -1037,13 +1233,15 @@ class ConcurrentRuntime:
             started = monotonic_ms()
             self.metrics["model_calls"] += 1
             try:
-                snapshot = event.payload.get("snapshot") or self.snapshot()
-                snapshot = dict(snapshot)
+                # Reasoning starts now, so the model sees sight from
+                # now. Binding proposals to the wake snapshot would
+                # make coordinates stale before reasoning began.
+                snapshot = dict(self.snapshot())
                 snapshot["coalesced_model_wakes"] = coalesced
                 snapshot["wake_reason"] = event.payload.get("reason", "")
                 produced = await asyncio.to_thread(self.model, snapshot)
                 result = await produced if inspect.isawaitable(produced) else produced
-                proposals = self._normalize_proposals(result, event)
+                proposals = self._normalize_proposals(result, event, snapshot)
                 unique_proposals = []
                 for proposal in proposals:
                     signature = json.dumps(
@@ -1059,6 +1257,7 @@ class ConcurrentRuntime:
                     )
                     if signature in self.proposed_signatures:
                         continue
+                    proposal.signature = signature
                     self.proposed_signatures.append(signature)
                     unique_proposals.append(proposal)
                 proposals = unique_proposals
@@ -1085,7 +1284,7 @@ class ConcurrentRuntime:
                 self.metrics["model_latency_ms"] = self.metrics["model_latency_ms"][-128:]
                 self.model_busy = False
 
-    def _normalize_proposals(self, result: Any, event: Event) -> List[ActionProposal]:
+    def _normalize_proposals(self, result: Any, event: Event, snapshot: Optional[Dict[str, Any]] = None) -> List[ActionProposal]:
         if result is None:
             return []
         if isinstance(result, dict) and isinstance(result.get("actions"), list):
@@ -1098,80 +1297,101 @@ class ConcurrentRuntime:
             return []
         proposals: List[ActionProposal] = []
         instruction = event.payload.get("instruction") or self.current_instruction
-        for item in items:
+        snapshot = snapshot or event.payload.get("snapshot") or {}
+        frame_sequence = snapshot.get("latest_frame_sequence")
+        frame_captured = snapshot.get("latest_frame_captured_monotonic_ms")
+        if isinstance(frame_sequence, bool) \
+                or not isinstance(frame_sequence, int) \
+                or frame_sequence < 0:
+            frame_sequence = self.visual.latest.sequence if self.visual.latest else 0
+        if isinstance(frame_captured, bool) \
+                or not isinstance(frame_captured, (int, float)) \
+                or not math.isfinite(float(frame_captured)):
+            frame_captured = (self.visual.latest.captured_monotonic_ms
+                              if self.visual.latest else None)
+        for item in items[:64]:
             if isinstance(item, ActionProposal):
-                proposal = item
-            elif isinstance(item, dict):
-                action = item.get("action") if isinstance(item.get("action"), dict) else item
-                proposal = ActionProposal(
-                    action=dict(action),
-                    instruction_id=str(item.get("instruction_id") or instruction.get("id", "")),
-                    generation=int(item.get("generation") or event.generation),
-                    priority=int(item.get("priority", instruction.get("priority", PRIORITY_NORMAL))),
-                    frame_sequence=int(item.get("frame_sequence") or self.visual.latest.sequence if self.visual.latest else 0),
-                    frame_captured_monotonic_ms=(
-                        float(item["frame_captured_monotonic_ms"])
-                        if item.get("frame_captured_monotonic_ms") is not None
-                        else (self.visual.latest.captured_monotonic_ms if self.visual.latest else None)
-                    ),
-                    expected_labels=[str(label) for label in item.get("expected_labels", action.get("expected_labels", []))],
-                    forbidden_labels=[str(label) for label in item.get("forbidden_labels", action.get("forbidden_labels", []))],
-                    correction=dict(item["correction"]) if isinstance(item.get("correction"), dict) else (
-                        dict(action["correction"]) if isinstance(action.get("correction"), dict) else None
-                    ),
-                    followup=dict(item["followup"]) if isinstance(item.get("followup"), dict) else (
-                        dict(action["followup"]) if isinstance(action.get("followup"), dict) else None
-                    ),
-                    verify_timeout_ms=float(item.get("verify_timeout_ms", action.get("verify_timeout_ms", 2500))),
-                    retry=int(item.get("retry", 0)),
-                    max_retries=int(item.get("max_retries", 2)),
-                )
-            else:
+                raw_action = dict(item.action)
+                item = {
+                    "action": raw_action,
+                    "expected_labels": item.expected_labels,
+                    "forbidden_labels": item.forbidden_labels,
+                    "correction": item.correction,
+                    "followup": item.followup,
+                    "verify_timeout_ms": item.verify_timeout_ms,
+                    "retry": item.retry,
+                    "max_retries": item.max_retries,
+                    "priority": item.priority,
+                }
+            if not isinstance(item, dict):
                 continue
-            if not proposal.id:
-                proposal.id = "action %d" % next(self.action_counter)
-            if not proposal.instruction_id:
-                proposal.instruction_id = str(instruction.get("id", ""))
-            if not proposal.generation:
-                proposal.generation = event.generation
+            action = item.get("action") if isinstance(item.get("action"), dict) else item
+            if not isinstance(action, dict):
+                continue
+            clean_action = dict(action)
+            for field in ("confirm", "reversible", "final",
+                          "instruction_id", "generation",
+                          "frame_sequence",
+                          "frame_captured_monotonic_ms"):
+                clean_action.pop(field, None)
+            priority = item.get("priority", instruction.get("priority", PRIORITY_NORMAL))
+            if isinstance(priority, bool) or not isinstance(priority, int):
+                priority = PRIORITY_NORMAL
+            priority = max(PRIORITY_USER, min(PRIORITY_BACKGROUND, priority))
+            verify_timeout = item.get("verify_timeout_ms", action.get("verify_timeout_ms", 2500))
+            if isinstance(verify_timeout, bool) \
+                    or not isinstance(verify_timeout, (int, float)) \
+                    or not math.isfinite(float(verify_timeout)):
+                verify_timeout = 2500.0
+            retry = item.get("retry", 0)
+            max_retries = item.get("max_retries", 2)
+            if isinstance(retry, bool) or not isinstance(retry, int):
+                retry = 0
+            if isinstance(max_retries, bool) or not isinstance(max_retries, int):
+                max_retries = 2
+            def labels(value: Any) -> List[str]:
+                if not isinstance(value, (list, tuple)):
+                    return []
+                return [str(label)[:512] for label in list(value)[:32]]
+            proposal = ActionProposal(
+                action=clean_action,
+                instruction_id=str(event.instruction_id or instruction.get("id", "")),
+                generation=event.generation,
+                priority=priority,
+                frame_sequence=frame_sequence,
+                frame_captured_monotonic_ms=(
+                    float(frame_captured) if frame_captured is not None else None),
+                expected_labels=labels(item.get(
+                    "expected_labels", action.get("expected_labels", []))),
+                forbidden_labels=labels(item.get(
+                    "forbidden_labels", action.get("forbidden_labels", []))),
+                correction=dict(item["correction"]) if isinstance(item.get("correction"), dict) else (
+                    dict(action["correction"]) if isinstance(action.get("correction"), dict) else None
+                ),
+                followup=dict(item["followup"]) if isinstance(item.get("followup"), dict) else (
+                    dict(action["followup"]) if isinstance(action.get("followup"), dict) else None
+                ),
+                verify_timeout_ms=max(50.0, min(30000.0, float(verify_timeout))),
+                retry=max(0, min(2, retry)),
+                max_retries=max(0, min(2, max_retries)),
+            )
+            proposal.id = "action %d" % next(self.action_counter)
             proposals.append(proposal)
         return proposals
 
     def _default_model(self, snapshot: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Return only actions explicitly supplied with the instruction.
+
+        There is no keyword planning in this layer. Text alone never
+        becomes a click, launch or browser action here. Muse or
+        another external model owns planning and submits proposals.
+        """
         instruction = snapshot.get("instruction") or {}
         actions = instruction.get("actions") or []
-        if actions:
-            return [dict(action) for action in actions]
-        text = str(instruction.get("text", "")).lower()
-        labels = [str(label) for label in snapshot.get("labels", [])]
-        proposals: List[Dict[str, Any]] = []
-        if "photoshop" in text and ("open" in text or "launch" in text):
-            proposals.append(
-                {
-                    "action": {"type": "launch_app", "target": "Photoshop", "reversible": True},
-                    "expected_labels": ["Photoshop"],
-                    "priority": PRIORITY_USER,
-                }
-            )
-        if "browser" in text and "open" in text:
-            proposals.append(
-                {
-                    "action": {"type": "browser", "action": "open", "payload": {}, "reversible": True},
-                    "priority": PRIORITY_USER,
-                }
-            )
-        for label in labels:
-            lowered = label.lower()
-            if lowered and lowered in text and any(word in text for word in ("click", "select", "press", "choose")):
-                proposals.append(
-                    {
-                        "action": {"type": "click_element", "name": label, "requires_label": label},
-                        "expected_labels": [],
-                        "priority": PRIORITY_USER,
-                    }
-                )
-                break
-        return proposals
+        if not isinstance(actions, list):
+            return []
+        return [dict(action) for action in actions[:64]
+                if isinstance(action, dict)]
 
     async def _safety_worker(self) -> None:
         while self.running:
@@ -1186,37 +1406,33 @@ class ConcurrentRuntime:
                 final_instruction=final,
                 latest_labels=self.visual.labels(),
             )
-            # Transient rejections must not kill the action forever.
-            # A stale frame or a control missing from one frame is
-            # resolved by waiting for fresh sight and rechecking
-            # against the newest frame, bounded so a control that
-            # never appears still fails plainly.
+            # A missing named control may appear in the next frame,
+            # so recheck labels briefly. The original frame time is
+            # never refreshed: old coordinates stay old and expire.
             attempts = 0
             while (
                 decision["decision"] == "reject"
-                and decision["reason"] in (
-                    "frame too old for action",
-                    "required control not visible in latest frame",
-                )
+                and decision["reason"] == "required control not visible in latest frame"
                 and attempts < 80
                 and self.running
-                and not (proposal.generation and proposal.generation < self.generation)
+                and proposal.generation == self.generation
             ):
                 attempts += 1
                 await asyncio.sleep(0.025)
-                latest = self.visual.latest
-                if latest is not None:
-                    proposal.frame_sequence = latest.sequence
-                    proposal.frame_captured_monotonic_ms = latest.captured_monotonic_ms
                 decision = self.safety.check(
                     proposal,
                     current_generation=self.generation,
-                    final_instruction=final,
+                    final_instruction=proposal.instruction_id in self.final_instruction_ids,
                     latest_labels=self.visual.labels(),
                 )
             if attempts:
                 self._log("safety_transient_retry", {"action_id": proposal.id, "attempts": attempts, "decision": decision["decision"]})
             self._log("safety_decision", decision)
+            if decision["decision"] != "allow" and proposal.signature:
+                try:
+                    self.proposed_signatures.remove(proposal.signature)
+                except ValueError:
+                    pass
             if decision["decision"] == "allow":
                 if not final:
                     self.metrics["early_actions"] += 1
@@ -1227,31 +1443,44 @@ class ConcurrentRuntime:
     async def _action_worker(self) -> None:
         while self.running:
             proposal = await self.scheduler.get()
-            if proposal.generation and proposal.generation < self.generation and proposal.priority > PRIORITY_STOP:
+            if proposal.generation != self.generation:
+                if proposal.signature:
+                    try:
+                        self.proposed_signatures.remove(proposal.signature)
+                    except ValueError:
+                        pass
                 self._log("action_skipped_superseded", {"action_id": proposal.id})
                 continue
             age = proposal.frame_age_ms()
+            action_type = str(proposal.action.get("type", "")).lower()
             if age is not None:
-                self.metrics["max_frame_age_at_action_ms"] = max(self.metrics["max_frame_age_at_action_ms"], age)
-                needs_fresh = str(proposal.action.get("type", "")).lower() in (
-                    "click", "click_element", "drag", "type", "key", "mouse_down"
-                )
-                if needs_fresh and age > self.safety.max_frame_age_ms:
-                    self.safety.stale_rejected += 1
-                    self._log("action_rejected_stale_frame", {"action_id": proposal.id, "frame_age_ms": round(age, 3)})
-                    # Requeue through safety against fresh sight
-                    # instead of dropping the action forever.
-                    requeues = int(getattr(proposal, "stale_requeues", 0)) + 1
-                    proposal.stale_requeues = requeues
-                    if requeues <= 20:
-                        await self.safety_queue.put(Event(kind="action_proposal", payload={"proposal": proposal}, source="action_controller", priority=proposal.priority, generation=proposal.generation, instruction_id=proposal.instruction_id, sequence=self._next_sequence()))
-                    continue
+                self.metrics["max_frame_age_at_action_ms"] = max(
+                    self.metrics["max_frame_age_at_action_ms"], age)
+            if _frame_required(proposal.action) and (
+                    age is None or age > self.safety.max_frame_age_ms):
+                self.safety.stale_rejected += 1
+                self._log("action_rejected_stale_frame", {
+                    "action_id": proposal.id,
+                    "frame_age_ms": round(age, 3) if age is not None else None,
+                })
+                if proposal.signature:
+                    try:
+                        self.proposed_signatures.remove(proposal.signature)
+                    except ValueError:
+                        pass
+                continue
             self.action_busy = True
             self.current_action = proposal
             started = monotonic_ms()
             self.observer.watch(proposal)
             try:
-                produced = await asyncio.to_thread(self.executor, dict(proposal.action))
+                clean_action = dict(proposal.action)
+                for field in ("confirm", "reversible", "final",
+                              "instruction_id", "generation",
+                              "frame_sequence",
+                              "frame_captured_monotonic_ms"):
+                    clean_action.pop(field, None)
+                produced = await asyncio.to_thread(self.executor, clean_action)
                 result = await produced if inspect.isawaitable(produced) else produced
                 self.metrics["actions_executed"] += 1
                 self._log(
@@ -1307,13 +1536,15 @@ class ConcurrentRuntime:
                     await self.safety_queue.put(Event(kind="action_proposal", payload={"proposal": proposal}, source="observer", priority=PRIORITY_CORRECTION, generation=self.generation, instruction_id=proposal.instruction_id, sequence=self._next_sequence()))
                 if outcome.get("result") == "failed" and outcome.get("correction"):
                     correction = outcome["correction"]
+                    correction_action = dict(correction.get("action", correction))
+                    named = correction_action.get("type") == "click_element"
                     proposal = ActionProposal(
-                        action=dict(correction.get("action", correction)),
+                        action=correction_action,
                         instruction_id=str(outcome.get("instruction_id", "")),
                         generation=self.generation,
                         priority=PRIORITY_CORRECTION,
-                        frame_sequence=self.visual.latest.sequence if self.visual.latest else 0,
-                        frame_captured_monotonic_ms=self.visual.latest.captured_monotonic_ms if self.visual.latest else None,
+                        frame_sequence=(self.visual.latest.sequence if self.visual.latest else 0) if named else int(outcome.get("frame_sequence", 0) or 0),
+                        frame_captured_monotonic_ms=(self.visual.latest.captured_monotonic_ms if self.visual.latest else None) if named else outcome.get("frame_captured_monotonic_ms"),
                         expected_labels=[str(label) for label in correction.get("expected_labels", [])],
                         forbidden_labels=[str(label) for label in correction.get("forbidden_labels", [])],
                         correction=correction.get("correction") if isinstance(correction.get("correction"), dict) else None,
@@ -1339,13 +1570,15 @@ class ConcurrentRuntime:
         if not proposal.correction or proposal.retry >= proposal.max_retries:
             return
         correction = proposal.correction
+        correction_action = dict(correction.get("action", correction))
+        named = correction_action.get("type") == "click_element"
         fixed = ActionProposal(
-            action=dict(correction.get("action", correction)),
+            action=correction_action,
             instruction_id=proposal.instruction_id,
             generation=self.generation,
             priority=PRIORITY_CORRECTION,
-            frame_sequence=self.visual.latest.sequence if self.visual.latest else 0,
-            frame_captured_monotonic_ms=self.visual.latest.captured_monotonic_ms if self.visual.latest else None,
+            frame_sequence=(self.visual.latest.sequence if self.visual.latest else 0) if named else proposal.frame_sequence,
+            frame_captured_monotonic_ms=(self.visual.latest.captured_monotonic_ms if self.visual.latest else None) if named else proposal.frame_captured_monotonic_ms,
             expected_labels=[str(label) for label in correction.get("expected_labels", proposal.expected_labels)],
             forbidden_labels=[str(label) for label in correction.get("forbidden_labels", proposal.forbidden_labels)],
             correction=correction.get("correction") if isinstance(correction.get("correction"), dict) else None,
@@ -1376,6 +1609,9 @@ class ConcurrentRuntime:
         removed_model = await self.model_queue.clear("interrupted")
         removed_safety = await self.safety_queue.clear("interrupted", keep_priority_at_most=PRIORITY_STOP)
         self.current_instruction = {}
+        self.final_instruction_ids.clear()
+        self._final_instruction_order.clear()
+        self.observer.pending.clear()
         self._log(
             "interrupted",
             {
@@ -1408,8 +1644,8 @@ class ConcurrentRuntime:
             [dict(action, **kwargs)],
             Event(kind="manual", generation=self.generation, instruction_id=str(kwargs.get("instruction_id", ""))),
         )[0]
-        if kwargs.get("final"):
-            self.final_instruction_ids.add(proposal.instruction_id)
+        # A caller supplied final flag is not evidence. Only a final
+        # instruction received through submit_instruction counts.
         await self.safety_queue.put(
             Event(
                 kind="action_proposal",

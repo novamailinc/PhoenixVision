@@ -11,8 +11,8 @@ sys.path.insert(0, os.path.abspath(ENGINE))
 from phoenixagent import AgentSession, wait_for_settle  # noqa: E402
 from phoenixstream import VisualStreamEngine, resize_rgba  # noqa: E402
 from phoenixtransport import (  # noqa: E402
-    DirectTransportClient, DirectTransportServer, encode_frame,
-    decode_frame, HEADER_SIZE)
+    DirectTransportClient, DirectTransportServer, TransportError,
+    encode_frame, decode_frame, HEADER_SIZE, _apply_send_timeout)
 
 
 def solid(width, height, rgb=(40, 80, 120)):
@@ -110,6 +110,170 @@ class TransportTest(unittest.TestCase):
             self.assertTrue(welcome.get("error"))
         finally:
             bad.close()
+
+    def test_no_screen_ping_or_resync_before_auth(self):
+        import socket
+        raw = socket.create_connection(("127.0.0.1", self.server.port),
+                                       timeout=2)
+        try:
+            self.assertFalse(self.server.push_screen(
+                {"sequence": 99}, b"jpeg"))
+            self.assertFalse(self.server.push_audio(
+                {"sequence": 99}, b"pcm"))
+            raw.sendall(encode_frame("ping", 1, 0, {"sent_ns": 1}))
+            raw.sendall(encode_frame("resync_request", 2, 0, {
+                "schema": "phoenix.agent/1", "type": "resync_request",
+                "session_id": "", "sequence": 2, "task_id": "",
+                "generation": 0, "payload": {"reason": "attacker"}}))
+            raw.settimeout(0.25)
+            with self.assertRaises(socket.timeout):
+                raw.recv(4096)
+            state = self.server.state()
+            self.assertFalse(state["authenticated"])
+            self.assertGreaterEqual(
+                state["metrics"]["preauth_screen_dropped"], 1)
+            self.assertGreaterEqual(
+                state["metrics"]["unauthenticated_frames_dropped"], 2)
+        finally:
+            raw.close()
+        self.client.connect()
+        self.assertTrue(self.server.push_screen(
+            {"sequence": 100}, b"jpeg"))
+        self.assertIsNotNone(self.client.wait_screen(0, timeout=2))
+
+    def test_replacement_requires_resume_and_clears_queues(self):
+        self.client.connect()
+        attacker = DirectTransportClient(
+            port=self.server.port, auth_token="test-token")
+        try:
+            welcome = attacker.connect(timeout=2)
+            self.assertTrue(welcome.get("error"))
+        finally:
+            attacker.close()
+        self.assertLess(self.client.ping(), 100)
+        with self.server._control_condition:
+            self.server._control_queue.append(
+                ("verification_result", b"stale", self.server._conn))
+        with self.server._screen_queue.condition:
+            self.server._screen_queue.items.append(([b"stale"], True))
+        with self.server._action_condition:
+            self.server._action_queue.append((self.server._conn, {}))
+        replacement = DirectTransportClient(
+            port=self.server.port, auth_token="test-token",
+            resume_session_id=self.client.session_id)
+        try:
+            welcome = replacement.connect(timeout=2)
+            self.assertTrue(welcome.get("resumed"))
+            state = self.server.state()
+            self.assertEqual(state["control_queue_depth"], 0)
+            self.assertEqual(state["action_queue_depth"], 0)
+            self.assertEqual(len(self.server._screen_queue.items), 0)
+            self.assertEqual(state["metrics"]["replacements"], 1)
+            self.assertLess(replacement.ping(), 100)
+        finally:
+            replacement.close()
+
+    def test_interrupt_outside_executor_and_waiter_cleanup(self):
+        import threading
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def executor(action):
+            calls.append(action["type"])
+            if len(calls) == 1:
+                started.set()
+                release.wait(timeout=5)
+            return {"ok": True}
+
+        session = AgentSession(executor, lambda a, r: {"verified": True},
+                               auth_token="test-token")
+        server = DirectTransportServer(session, port=0, action_capacity=1)
+        server.start()
+        client = DirectTransportClient(port=server.port,
+                                       auth_token="test-token")
+        outcomes = {}
+        try:
+            client.connect()
+            first = threading.Thread(
+                target=lambda: outcomes.__setitem__(
+                    "first", client.submit_action(
+                        {"type": "click", "x": 1, "y": 1},
+                        action_id="first", timeout=5)))
+            first.start()
+            self.assertTrue(started.wait(timeout=2))
+            second = threading.Thread(
+                target=lambda: outcomes.__setitem__(
+                    "second", client.submit_action(
+                        {"type": "click", "x": 2, "y": 2},
+                        action_id="second", timeout=5)))
+            second.start()
+            time.sleep(0.1)
+            overflow = client.submit_action(
+                {"type": "click", "x": 3, "y": 3},
+                action_id="overflow", timeout=2)
+            self.assertEqual(
+                overflow["result"]["payload"]["code"], "backpressure")
+            began = time.perf_counter()
+            client.interrupt("change direction", supersede=True,
+                             new_task_id="next")
+            self.assertLess((time.perf_counter() - began) * 1000, 500)
+            release.set()
+            first.join(timeout=5)
+            second.join(timeout=5)
+            self.assertEqual(
+                outcomes["first"]["result"]["payload"]["code"],
+                "interrupted")
+            self.assertEqual(
+                outcomes["second"]["result"]["payload"]["code"],
+                "stale_generation")
+            self.assertEqual(calls, ["click"])
+            self.assertEqual(client._waiters, {})
+            self.assertEqual(client._results, {})
+            self.assertEqual(client._acks, {})
+        finally:
+            release.set()
+            client.close()
+            server.stop()
+
+    def test_waiter_timeout_cleanup_and_send_timeout(self):
+        import socket
+        import threading
+        release = threading.Event()
+        session = AgentSession(
+            lambda action: release.wait(timeout=5) or {"ok": True},
+            lambda a, r: {"verified": True}, auth_token="test-token")
+        server = DirectTransportServer(session, port=0,
+                                       send_timeout_s=0.5)
+        server.start()
+        client = DirectTransportClient(port=server.port,
+                                       auth_token="test-token",
+                                       send_timeout_s=0.5)
+        try:
+            client.connect()
+            with self.assertRaises(TransportError):
+                client.submit_action(
+                    {"type": "click", "x": 1, "y": 1},
+                    action_id="slow", timeout=0.2)
+            self.assertEqual(client._waiters, {})
+            self.assertEqual(client._results, {})
+            self.assertEqual(client._acks, {})
+            release.set()
+            time.sleep(0.15)
+            self.assertEqual(client._results, {})
+            left, right = socket.socketpair()
+            try:
+                _apply_send_timeout(left, 0.5)
+                value = left.getsockopt(
+                    socket.SOL_SOCKET, socket.SO_SNDTIMEO, 16)
+                self.assertNotEqual(value, b"\x00" * len(value))
+            finally:
+                left.close()
+                right.close()
+        finally:
+            release.set()
+            client.close()
+            server.stop()
 
 
 class StreamSpeedTest(unittest.TestCase):

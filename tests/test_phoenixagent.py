@@ -4,7 +4,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "engine"))
 
-from phoenixagent import AgentSession, ProtocolError, SCHEMA, is_stop_command
+from phoenixagent import AgentSession, ProtocolError, SCHEMA, is_stop_command, validate_action
 
 
 def hello(token="secret", resume="", last_acked=-1):
@@ -114,6 +114,72 @@ class AgentProtocolTests(unittest.TestCase):
         self.assertTrue(is_stop_command("emergency stop"))
         self.assertFalse(is_stop_command("open the browser and click stop"))
         self.assertFalse(is_stop_command("delete the file"))
+
+    def test_strict_sequence_and_generation(self):
+        for sequence in (None, True, 1.5, "2"):
+            message = self.msg("heartbeat")
+            message["sequence"] = sequence
+            with self.assertRaises(ProtocolError):
+                self.session.handle_message(message)
+        self.session.handle_message(self.msg("heartbeat"))
+        replay = self.msg("heartbeat")
+        replay["sequence"] = self.seq - 1
+        with self.assertRaises(ProtocolError):
+            self.session.handle_message(replay)
+        future = self.msg("submit_action",
+                          {"action": {"type": "wait", "seconds": 0}},
+                          generation=99)
+        with self.assertRaises(ProtocolError):
+            self.session.handle_message(future)
+        self.assertEqual(self.executed, [])
+
+    def test_hello_ownership_and_resume(self):
+        with self.assertRaises(ProtocolError) as caught:
+            self.session.handle_message(hello())
+        self.assertEqual(caught.exception.code, "session_owned")
+        with self.assertRaises(ProtocolError):
+            self.session.handle_message(hello(resume="pv_wrong"))
+        welcome = self.session.handle_message(hello(resume=self.sid))[0]
+        self.assertTrue(welcome["payload"]["resumed"])
+        self.assertEqual(self.session.session_id, self.sid)
+
+    def test_heartbeat_expiry_disarms_and_requires_hello(self):
+        self.session.last_heartbeat -= 100
+        self.assertFalse(self.session.heartbeat_alive())
+        self.assertTrue(self.session.disarmed)
+        with self.assertRaises(ProtocolError) as caught:
+            self.session.handle_message(self.msg("heartbeat"))
+        self.assertEqual(caught.exception.code, "session_expired")
+        welcome = self.session.handle_message(hello(resume=self.sid))[0]
+        self.assertTrue(welcome["payload"]["resumed"])
+        self.assertFalse(self.session.disarmed)
+
+    def test_interrupt_disarm_and_voice_stop(self):
+        self.session.publish_transcript("stop", partial=False)
+        self.assertTrue(self.session.disarmed)
+        replies = self.session.handle_message(self.msg(
+            "submit_action",
+            {"action_id": "held", "action": {"type": "click", "x": 1, "y": 1}},
+            generation=self.session.generation))
+        self.assertEqual(replies[-1]["payload"]["code"], "disarmed")
+        self.assertEqual(self.executed, [])
+
+    def test_numeric_validation_and_preauth_observations(self):
+        for action in (
+                {"type": "click", "x": True, "y": 1},
+                {"type": "click", "x": float("nan"), "y": 1},
+                {"type": "click", "x": float("inf"), "y": 1},
+                {"type": "click", "x": 100001, "y": 1},
+                {"type": "wait", "seconds": -1},
+                {"type": "wait", "seconds": 61},
+                {"type": "scroll", "x": 1, "y": 1, "delta_y": "9"}):
+            with self.assertRaises(ProtocolError):
+                validate_action(action)
+        fresh = AgentSession(executor=lambda action: {"ok": True},
+                             auth_token="secret")
+        self.assertTrue(fresh.publish_screen({"frame": 1})["dropped"])
+        self.assertTrue(fresh.publish_audio({"chunk": 1})["dropped"])
+        self.assertEqual(len(fresh._outbound), 0)
 
 
 if __name__ == "__main__":

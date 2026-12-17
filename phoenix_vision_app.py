@@ -3,13 +3,18 @@ import asyncio, json, os, secrets, sys, threading, time, traceback, urllib.reque
 from pathlib import Path
 
 BASE = Path(getattr(sys, '_MEIPASS', Path(__file__).parent))
-for folder in (BASE, BASE / 'engine', BASE / 'cloudflare'):
+for folder in (BASE, BASE / 'engine', BASE / 'cloudflare', BASE / 'vendor'):
     if str(folder) not in sys.path: sys.path.insert(0, str(folder))
 import phoenix_console
 import phoenixvision
 import agent as relay_agent
 
-ROOT = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'PhoenixVision'
+if os.environ.get('PHOENIX_HOME'):
+    ROOT = Path(os.environ['PHOENIX_HOME'])
+elif sys.platform == 'win32':
+    ROOT = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'PhoenixVision'
+else:
+    ROOT = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local' / 'share')) / 'phoenix-vision'
 DATA = ROOT / 'data'
 RELAY = 'https://cursor.kilomene1960.workers.dev'
 
@@ -26,17 +31,29 @@ def ensure_files():
     privacy = DATA / 'privacy.json'
     if not privacy.exists(): privacy.write_text('{"zones":[],"blocked_window_terms":[]}', encoding='ascii')
     settings = DATA / 'settings.json'
-    if not settings.exists(): settings.write_text(json.dumps({'action_speed':'fastest','mouse_speed':5,'typing_speed':5,'voice_muted':False,'custom_instructions':'','frame_pump_fps':60,'stream_fps':60,'stream_width':1366,'stream_quality':78,'stream_delta':True,'voice_chunk_seconds':1.5,'full_takeover':False,'accuracy_mode':'maximum'}), encoding='ascii')
+    if not settings.exists(): settings.write_text(json.dumps({'action_speed':'fastest','mouse_speed':5,'typing_speed':5,'voice_muted':False,'custom_instructions':'','frame_pump_fps':60,'stream_fps':60,'stream_width':1366,'stream_quality':78,'stream_delta':True,'voice_chunk_seconds':1.5,'full_takeover':False,'accuracy_mode':'maximum','observation_enabled':True}), encoding='ascii')
+    try:
+        current = json.loads(settings.read_text(encoding='utf-8-sig'))
+        if 'observation_enabled' not in current:
+            current['observation_enabled'] = True
+            settings.write_text(json.dumps(current), encoding='ascii')
+    except Exception:
+        pass
     gate = DATA / 'cloudflare_gate.txt'
     env_gate = os.environ.get('PHOENIX_GATE')
     if env_gate: gate.write_text(env_gate, encoding='ascii')
     if not gate.exists() or not gate.read_text(encoding='utf-8-sig').strip():
-        print('Phoenix Vision pairing', flush=True)
-        code = input('Enter the one time pairing code from Phoenix: ').strip()
-        req = urllib.request.Request(RELAY + '/pair/redeem', data=json.dumps({'code':code}).encode(), headers={'Content-Type':'application/json','User-Agent':'Mozilla/5.0 PhoenixVision/'+phoenixvision.VERSION})
-        with urllib.request.urlopen(req, timeout=30) as response: result = json.loads(response.read())
-        gate.write_text(result['gate'], encoding='ascii')
-        log('Pairing complete. Starting Phoenix Vision.')
+        code = os.environ.get('PHOENIX_PAIR_CODE', '').strip()
+        if code:
+            req = urllib.request.Request(RELAY + '/pair/redeem', data=json.dumps({'code':code}).encode(), headers={'Content-Type':'application/json','User-Agent':'Mozilla/5.0 PhoenixVision/'+phoenixvision.VERSION})
+            with urllib.request.urlopen(req, timeout=30) as response: result = json.loads(response.read())
+            gate.write_text(result['gate'], encoding='ascii')
+            log('Pairing complete. Starting Phoenix Vision.')
+        else:
+            # Console and engine start disarmed without pairing. Relay
+            # agent waits for the gate file instead of blocking startup
+            # on a terminal prompt that a desktop launch cannot answer.
+            log('Pairing pending. Console starts disarmed, relay waits for pairing.')
     return token, gate
 
 def run_engine():
@@ -60,6 +77,10 @@ def run_console():
 
 def run_agent():
     while True:
+        gate = DATA / 'cloudflare_gate.txt'
+        if not gate.exists() or not gate.read_text(encoding='utf-8-sig').strip():
+            time.sleep(5)
+            continue
         try:
             log('Connecting gated relay agent')
             sys.argv = [sys.argv[0],'--relay','wss://cursor.kilomene1960.workers.dev','--token-file',str(DATA/'cloudflare_gate.txt'),'--engine-token-file',str(DATA/'token.txt')]
@@ -88,7 +109,7 @@ def main():
             if os.environ.get('PHOENIX_NO_BROWSER') != '1': webbrowser.open('http://127.0.0.1:8766')
         else:
             log('Phoenix Vision is still starting. Keep this window open.')
-        print('Phoenix Vision '+phoenixvision.VERSION+' is running. Entire Windows computer. Gated relay connecting.', flush=True)
+        print('Phoenix Vision '+phoenixvision.VERSION+' is running. Entire computer. Gated relay connecting.', flush=True)
         print('Keep this window open. Press Ctrl C to stop.', flush=True)
         while True: time.sleep(5)
     except KeyboardInterrupt:
@@ -96,5 +117,5 @@ def main():
     except Exception:
         DATA.mkdir(parents=True, exist_ok=True)
         log('Phoenix Vision failed to start.\n' + traceback.format_exc())
-        input('Phoenix Vision failed. Read the error above, then press Enter to close.')
+        print('Phoenix Vision failed. Read the error above.', flush=True)
 if __name__ == '__main__': main()

@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import heapq
 import json
+import math
 import os
 import statistics
 import threading
 import time
 import urllib.request
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -22,12 +24,42 @@ from typing import Any, Callable, Dict, List, Optional
 VERSION = "5.0.1"
 CURSOR_STATES = ("idle", "listening", "thinking", "working", "paused", "error", "done")
 PRIORITIES = {"stop": 0, "correction": 1, "user": 2, "background": 3}
+MODES = ("guide", "dry_run", "background", "drive", "full_takeover")
+SCOPES = ("view", "voice", "control", "full")
+KNOWN_KINDS = {
+    "click", "double_click", "click_element", "type", "type_text",
+    "insert_text", "key", "press_key", "hotkey", "drag", "move",
+    "hover", "scroll", "point", "observe", "launch", "launch_app",
+    "focus_window", "browser", "wait", "paste", "clipboard_set",
+    "clipboard_get", "mouse_down", "mouse_up", "key_down", "key_up",
+    "window", "assert", "verify_target", "pixel", "draw",
+    "clear_overlay", "overlay", "zoom", "screenshot", "crop",
+    "locate_template", "wait_change",
+}
+FRAME_REQUIRED_KINDS = {
+    "click", "double_click", "click_element", "type", "type_text",
+    "insert_text", "key", "press_key", "hotkey", "drag", "move",
+    "hover", "scroll", "paste", "clipboard_set", "mouse_down",
+    "key_down", "locate_template", "pixel", "overlay", "crop", "zoom",
+}
+DEFAULT_QUEUE_CAPACITY = 64
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/novamailinc/PhoenixVision/main/version.json"
 RELAY_URL = "https://cursor.kilomene1960.workers.dev"
 
 
 def _now() -> float:
     return time.time()
+
+
+def _monotonic_ms() -> float:
+    return time.monotonic() * 1000.0
+
+
+def _finite(value: Any, low: float, high: float) -> bool:
+    return isinstance(value, (int, float)) \
+        and not isinstance(value, bool) \
+        and math.isfinite(float(value)) \
+        and low <= float(value) <= high
 
 
 def _percentile(values: List[float], pct: float) -> float:
@@ -48,6 +80,13 @@ class Action:
     generation: int = 0
     queued_at: float = field(default_factory=_now)
     sequence: int = 0
+    queued_monotonic_ms: float = field(default_factory=_monotonic_ms)
+    frame_captured_monotonic_ms: Optional[float] = None
+    frame_sequence: int = 0
+    idempotency_key: str = ""
+    correction_key: str = ""
+    correction_attempt: int = 0
+    accepted: bool = True
 
 
 class Metrics:
@@ -63,6 +102,10 @@ class Metrics:
         self.counters[name] = self.counters.get(name, 0) + amount
 
     def record(self, bucket: str, value_ms: float) -> None:
+        if bucket not in ("action_latency_ms", "frame_age_ms", "interrupt_ms"):
+            return
+        if not _finite(value_ms, 0.0, 3600000.0):
+            return
         target = getattr(self, bucket)
         target.append(round(float(value_ms), 3))
         if len(target) > 500:
@@ -89,7 +132,11 @@ class Metrics:
         if isinstance(saved, dict):
             counters = saved.get("counters")
             if isinstance(counters, dict):
-                self.counters = {str(k): int(v) for k, v in counters.items() if isinstance(v, (int, float))}
+                self.counters = {
+                    str(k)[:80]: int(v)
+                    for k, v in list(counters.items())[:128]
+                    if _finite(v, 0.0, 1000000000.0)
+                }
 
 
 class CompanionCursor:
@@ -116,10 +163,10 @@ class CompanionCursor:
             state = "error"
             label = label or "Unknown cursor state"
         self.state = state
-        if x is not None:
-            self.x = int(x)
-        if y is not None:
-            self.y = int(y)
+        if _finite(x, -100000.0, 100000.0):
+            self.x = int(float(x))
+        if _finite(y, -100000.0, 100000.0):
+            self.y = int(float(y))
         if label:
             self.label = label
         self.changed_at = _now()
@@ -148,11 +195,21 @@ class PersistentController:
         executor: Optional[Callable[[Action], Dict[str, Any]]] = None,
         observer: Optional[Callable[[], List[str]]] = None,
         frame_age_limit_ms: float = 750.0,
+        queue_capacity: int = DEFAULT_QUEUE_CAPACITY,
+        frame_age_source: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.state_path = Path(state_path)
         self.executor = executor or (lambda action: {"ok": True, "action": action.name})
         self.observer = observer or (lambda: [])
-        self.frame_age_limit_ms = frame_age_limit_ms
+        if not _finite(frame_age_limit_ms, 1.0, 60000.0):
+            raise ValueError("frame age limit is invalid")
+        if isinstance(queue_capacity, bool) \
+                or not isinstance(queue_capacity, int) \
+                or not 1 <= queue_capacity <= 1024:
+            raise ValueError("queue capacity is invalid")
+        self.frame_age_limit_ms = float(frame_age_limit_ms)
+        self.queue_capacity = queue_capacity
+        self.frame_age_source = frame_age_source
         self.lock = threading.RLock()
         self.queue: List[Any] = []
         self.sequence = 0
@@ -169,6 +226,11 @@ class PersistentController:
         self.recovered = False
         self.recovery_note = ""
         self.started_at = _now()
+        self.latest_frame_captured_monotonic_ms: Optional[float] = None
+        self.latest_frame_sequence = 0
+        self._correction_keys: set = set()
+        self._correction_order: deque = deque(maxlen=256)
+        self._held_reported_sequence = 0
         self._load()
 
     def _load(self) -> None:
@@ -181,12 +243,52 @@ class PersistentController:
             self.recovered = True
             return
         if not isinstance(saved, dict):
+            self.recovery_note = "Saved state was invalid, so Phoenix Vision started clean and disarmed."
+            self.recovered = True
             return
-        self.generation = int(saved.get("generation", 0) or 0)
-        self.mode = str(saved.get("mode", "guide"))
-        self.last_instruction = str(saved.get("last_instruction", ""))
+        generation = saved.get("generation", 0)
+        self.generation = generation if isinstance(generation, int) \
+            and not isinstance(generation, bool) and generation >= 0 else 0
+        sequence = saved.get("sequence", 0)
+        self.sequence = sequence if isinstance(sequence, int) \
+            and not isinstance(sequence, bool) and sequence >= 0 else 0
+        mode = saved.get("mode", "guide")
+        self.mode = mode if mode in MODES else "guide"
+        instruction = saved.get("last_instruction", "")
+        self.last_instruction = instruction[:20000] if isinstance(instruction, str) else ""
         self.last_result = saved.get("last_result") if isinstance(saved.get("last_result"), dict) else {}
         self.metrics.restore(saved.get("metrics", {}))
+        for key in saved.get("correction_keys", [])[-256:] \
+                if isinstance(saved.get("correction_keys"), list) else []:
+            if isinstance(key, str) and key:
+                self._remember_correction(key)
+        raw_queue = saved.get("queue", [])
+        if isinstance(raw_queue, list):
+            for item in raw_queue[:self.queue_capacity]:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("name")
+                kind = item.get("kind")
+                priority = item.get("priority", "user")
+                payload = item.get("payload", {})
+                expect = item.get("expect")
+                if not isinstance(name, str) or not name \
+                        or kind not in KNOWN_KINDS \
+                        or priority not in PRIORITIES \
+                        or not isinstance(payload, dict) \
+                        or (expect is not None and not isinstance(expect, str)):
+                    continue
+                self.sequence += 1
+                action = Action(
+                    name=name[:256], kind=kind, priority=priority,
+                    payload=dict(payload), expect=expect,
+                    generation=self.generation, sequence=self.sequence,
+                    idempotency_key=str(item.get("idempotency_key", ""))[:256],
+                    correction_key=str(item.get("correction_key", ""))[:256],
+                    correction_attempt=1 if item.get("correction_key") else 0,
+                )
+                heapq.heappush(self.queue, (
+                    PRIORITIES[action.priority], action.sequence, action))
         was_armed = bool(saved.get("armed"))
         self.armed = False
         self.full_takeover = False
@@ -199,56 +301,190 @@ class PersistentController:
         )
         self.cursor.set("paused", label="Recovered and waiting")
 
+    def _remember_correction(self, key: str) -> bool:
+        if key in self._correction_keys:
+            return False
+        if len(self._correction_order) >= 256:
+            oldest = self._correction_order.popleft()
+            self._correction_keys.discard(oldest)
+        self._correction_order.append(key)
+        self._correction_keys.add(key)
+        return True
+
     def save(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "version": VERSION,
-            "generation": self.generation,
-            "mode": self.mode,
-            "armed": self.armed,
-            "armed_scope": self.armed_scope,
-            "full_takeover": self.full_takeover,
-            "last_instruction": self.last_instruction,
-            "last_result": self.last_result,
-            "metrics": self.metrics.snapshot(),
-            "cursor": self.cursor.snapshot(),
-            "saved_at": _now(),
-        }
+        with self.lock:
+            queued = [
+                {
+                    "name": action.name, "kind": action.kind,
+                    "priority": action.priority, "payload": action.payload,
+                    "expect": action.expect,
+                    "idempotency_key": action.idempotency_key,
+                    "correction_key": action.correction_key,
+                }
+                for _priority, _sequence, action in sorted(self.queue)
+            ]
+            payload = {
+                "version": VERSION,
+                "generation": self.generation,
+                "sequence": self.sequence,
+                "mode": self.mode,
+                "armed": self.armed,
+                "armed_scope": self.armed_scope,
+                "full_takeover": self.full_takeover,
+                "last_instruction": self.last_instruction,
+                "last_result": self.last_result,
+                "metrics": self.metrics.snapshot(),
+                "cursor": self.cursor.snapshot(),
+                "queue": queued,
+                "correction_keys": list(self._correction_order),
+                "saved_at": _now(),
+            }
         temporary = self.state_path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        temporary.write_text(
+            json.dumps(payload, indent=2, default=str), encoding="utf-8")
         os.replace(temporary, self.state_path)
 
     def heartbeat(self, worker: str, detail: str = "") -> Dict[str, Any]:
+        if not isinstance(worker, str) or not worker.strip() \
+                or len(worker) > 128 or not isinstance(detail, str):
+            raise ValueError("heartbeat fields are invalid")
         with self.lock:
-            self.workers[worker] = {"seen_at": _now(), "detail": detail}
+            if worker not in self.workers and len(self.workers) >= 64:
+                oldest = min(self.workers,
+                             key=lambda name: self.workers[name]["seen_at"])
+                self.workers.pop(oldest, None)
+            self.workers[worker] = {
+                "seen_at": _now(), "detail": detail[:256]}
             return self.health()
+
+    def note_frame(self, captured_monotonic_ms: Optional[float] = None,
+                   sequence: int = 0) -> Dict[str, Any]:
+        """Record measured sight time from the capture path."""
+        now = _monotonic_ms()
+        if captured_monotonic_ms is None:
+            captured = now
+        elif not _finite(captured_monotonic_ms, 0.0, now):
+            raise ValueError("frame capture time is invalid")
+        else:
+            captured = float(captured_monotonic_ms)
+        if isinstance(sequence, bool) or not isinstance(sequence, int) \
+                or sequence < 0:
+            raise ValueError("frame sequence is invalid")
+        with self.lock:
+            if self.latest_frame_captured_monotonic_ms is not None \
+                    and captured < self.latest_frame_captured_monotonic_ms:
+                return {"ok": True, "stale": True,
+                        "frame_age_ms": round(now - captured, 3)}
+            self.latest_frame_captured_monotonic_ms = captured
+            if sequence:
+                self.latest_frame_sequence = sequence
+            return {"ok": True, "stale": False,
+                    "frame_age_ms": round(now - captured, 3),
+                    "frame_sequence": self.latest_frame_sequence}
+
+    def _source_frame_age(self) -> Optional[float]:
+        if self.frame_age_source is None:
+            return None
+        try:
+            value = self.frame_age_source()
+        except Exception:
+            return math.inf
+        if isinstance(value, dict):
+            captured = value.get("captured_monotonic_ms")
+            if _finite(captured, 0.0, _monotonic_ms()):
+                return _monotonic_ms() - float(captured)
+            value = value.get("frame_age_ms")
+        if _finite(value, 0.0, 3600000.0):
+            return float(value)
+        return math.inf
+
+    def measured_frame_age_ms(
+            self, action: Optional[Action] = None,
+            supplied_frame_age_ms: float = 0.0) -> Optional[float]:
+        """Measured age is the oldest credible sight evidence.
+
+        A supplied age can only raise the measured age, never lower
+        it below the capture stamp, source age or queue wait for an
+        action stamped at schedule time.
+        """
+        ages: List[float] = []
+        source_age = self._source_frame_age()
+        if source_age is not None:
+            ages.append(source_age)
+        now = _monotonic_ms()
+        if action is not None and action.frame_captured_monotonic_ms is not None:
+            captured = action.frame_captured_monotonic_ms
+            if not _finite(captured, 0.0, now):
+                return math.inf
+            ages.append(now - float(captured))
+            ages.append(max(0.0, now - action.queued_monotonic_ms))
+        elif action is None and self.latest_frame_captured_monotonic_ms is not None:
+            ages.append(now - self.latest_frame_captured_monotonic_ms)
+        if supplied_frame_age_ms:
+            if not _finite(supplied_frame_age_ms, 0.0, 3600000.0):
+                return math.inf
+            ages.append(float(supplied_frame_age_ms))
+        elif isinstance(supplied_frame_age_ms, bool) \
+                or not isinstance(supplied_frame_age_ms, (int, float)):
+            return math.inf
+        return max(ages) if ages else None
 
     def health(self) -> Dict[str, Any]:
         now = _now()
-        workers = {
-            name: {"age_seconds": round(now - info["seen_at"], 3), "detail": info.get("detail", ""), "alive": now - info["seen_at"] < 15}
-            for name, info in self.workers.items()
-        }
-        return {
-            "ok": True,
-            "version": VERSION,
-            "uptime_seconds": round(now - self.started_at, 3),
-            "armed": self.armed,
-            "armed_scope": self.armed_scope,
-            "mode": self.mode,
-            "generation": self.generation,
-            "queue_depth": len(self.queue),
-            "workers": workers,
-            "cursor": self.cursor.snapshot(),
-            "recovered": self.recovered,
-            "recovery_note": self.recovery_note,
-        }
+        with self.lock:
+            workers = {
+                name: {"age_seconds": round(now - info["seen_at"], 3),
+                       "detail": info.get("detail", ""),
+                       "alive": now - info["seen_at"] < 15}
+                for name, info in self.workers.items()
+            }
+            held = bool(self.queue and self.mode in ("guide", "dry_run"))
+            held_action = None
+            if held:
+                action = min(self.queue)[2]
+                held_action = {"name": action.name, "kind": action.kind,
+                               "sequence": action.sequence,
+                               "held_by_mode": self.mode}
+            frame_age = self.measured_frame_age_ms()
+            return {
+                "ok": True,
+                "version": VERSION,
+                "uptime_seconds": round(now - self.started_at, 3),
+                "armed": self.armed,
+                "armed_scope": self.armed_scope,
+                "full_takeover": self.full_takeover,
+                "mode": self.mode,
+                "generation": self.generation,
+                "queue_depth": len(self.queue),
+                "queue_capacity": self.queue_capacity,
+                "held_depth": len(self.queue) if held else 0,
+                "held_action": held_action,
+                "frame_age_ms": round(frame_age, 3)
+                if frame_age is not None and math.isfinite(frame_age) else None,
+                "frame_sequence": self.latest_frame_sequence,
+                "workers": workers,
+                "cursor": self.cursor.snapshot(),
+                "recovered": self.recovered,
+                "recovery_note": self.recovery_note,
+            }
 
-    def arm(self, scope: str = "full", full_takeover: bool = False, mode: str = "drive") -> Dict[str, Any]:
+    def arm(self, scope: str = "full", full_takeover: bool = False,
+            mode: str = "drive") -> Dict[str, Any]:
+        if scope not in SCOPES or mode not in MODES \
+                or not isinstance(full_takeover, bool):
+            raise ValueError("arm scope, mode or takeover flag is invalid")
+        if full_takeover and scope != "full":
+            raise ValueError("full takeover needs full scope")
+        if scope in ("view", "voice"):
+            mode = "guide"
+            full_takeover = False
+        if mode in ("guide", "dry_run"):
+            full_takeover = False
         with self.lock:
             self.armed = True
             self.armed_scope = scope
-            self.full_takeover = bool(full_takeover)
+            self.full_takeover = full_takeover
             self.mode = mode
             self.cursor.set("listening", label="Listening")
             self.save()
@@ -257,32 +493,42 @@ class PersistentController:
     def disarm(self, reason: str = "Stopped by user") -> Dict[str, Any]:
         return self.interrupt(reason, disarm=True)
 
-    def interrupt(self, reason: str = "Interrupted", disarm: bool = False) -> Dict[str, Any]:
+    def interrupt(self, reason: str = "Interrupted",
+                  disarm: bool = False) -> Dict[str, Any]:
+        if not isinstance(reason, str) or not isinstance(disarm, bool):
+            raise ValueError("interrupt fields are invalid")
         started = time.perf_counter()
         with self.lock:
             self.generation += 1
             dropped = len(self.queue)
             self.queue.clear()
+            self._held_reported_sequence = 0
             if disarm:
                 self.armed = False
                 self.full_takeover = False
                 self.armed_scope = "view"
             self.metrics.count("interrupts")
             self.metrics.count("actions_dropped_on_interrupt", dropped)
-            self.metrics.record("interrupt_ms", (time.perf_counter() - started) * 1000.0)
-            self.cursor.set("paused", label=reason)
+            self.metrics.record(
+                "interrupt_ms", (time.perf_counter() - started) * 1000.0)
+            self.cursor.set("paused", label=reason[:256])
             self.save()
-            return {"ok": True, "reason": reason, "dropped": dropped, "generation": self.generation, "armed": self.armed}
+            return {"ok": True, "reason": reason, "dropped": dropped,
+                    "generation": self.generation, "armed": self.armed}
 
     def instruction(self, text: str) -> Dict[str, Any]:
+        if not isinstance(text, str) or len(text) > 20000:
+            raise ValueError("instruction text is invalid")
         with self.lock:
-            self.last_instruction = str(text).strip()
-            lowered = self.last_instruction.lower()
-            if lowered in {"stop", "cancel", "phoenix stop", "stop phoenix"} or lowered.startswith("stop "):
-                return self.interrupt("Voice stop received")
+            self.last_instruction = text.strip()
+            lowered = self.last_instruction.lower().strip(".!")
+            if lowered in {"stop", "cancel", "pause", "phoenix stop",
+                           "stop phoenix", "emergency stop"}:
+                return self.interrupt("Voice stop received", disarm=True)
             self.cursor.set("thinking", label="Understanding instruction")
             self.save()
-            return {"ok": True, "instruction": self.last_instruction, "generation": self.generation}
+            return {"ok": True, "instruction": self.last_instruction,
+                    "generation": self.generation}
 
     def schedule(
         self,
@@ -291,20 +537,83 @@ class PersistentController:
         priority: str = "user",
         payload: Optional[Dict[str, Any]] = None,
         expect: Optional[str] = None,
+        correction_key: str = "",
+        frame_captured_monotonic_ms: Optional[float] = None,
     ) -> Action:
+        if not isinstance(name, str) or not name.strip() or len(name) > 256:
+            raise ValueError("action name is invalid")
+        kind_value = kind.lower().strip() if isinstance(kind, str) else ""
+        if kind_value not in KNOWN_KINDS:
+            raise ValueError("action kind is not supported")
+        if priority not in PRIORITIES:
+            priority = "user"
+        if payload is None:
+            payload = {}
+        if not isinstance(payload, dict):
+            raise ValueError("action payload must be an object")
+        if expect is not None and (not isinstance(expect, str)
+                                   or len(expect) > 512):
+            raise ValueError("expected label is invalid")
+        clean_payload = dict(payload)
+        clean_payload.pop("correction_attempt", None)
+        idempotency_key = clean_payload.get("idempotency_key", "")
+        if not isinstance(idempotency_key, str) \
+                or len(idempotency_key) > 256:
+            raise ValueError("idempotency key is invalid")
         with self.lock:
+            if idempotency_key and not correction_key:
+                for _priority, _sequence, queued in self.queue:
+                    if queued.idempotency_key == idempotency_key \
+                            and queued.generation == self.generation:
+                        self.metrics.count("duplicate_actions_ignored")
+                        return queued
             self.sequence += 1
+            now = _monotonic_ms()
+            captured: Optional[float] = None
+            candidates = []
+            if self.latest_frame_captured_monotonic_ms is not None:
+                candidates.append(self.latest_frame_captured_monotonic_ms)
+            source_age = self._source_frame_age()
+            if source_age is not None and math.isfinite(source_age):
+                candidates.append(now - source_age)
+            # Payload capture claims are not measurement. Only the
+            # capture path note or configured source stamps an action.
+            if frame_captured_monotonic_ms is not None:
+                captured = float(frame_captured_monotonic_ms) \
+                    if _finite(frame_captured_monotonic_ms, 0.0, now) else None
+            elif candidates:
+                captured = min(candidates)
             action = Action(
-                name=name,
-                kind=kind,
-                priority=priority if priority in PRIORITIES else "user",
-                payload=payload or {},
+                name=name.strip(),
+                kind=kind_value,
+                priority=priority,
+                payload=clean_payload,
                 expect=expect,
                 generation=self.generation,
                 sequence=self.sequence,
+                queued_monotonic_ms=now,
+                frame_captured_monotonic_ms=captured,
+                frame_sequence=self.latest_frame_sequence,
+                idempotency_key=idempotency_key,
+                correction_key=correction_key,
+                correction_attempt=1 if correction_key else 0,
             )
-            heapq.heappush(self.queue, (PRIORITIES[action.priority], action.sequence, action))
+            if len(self.queue) >= self.queue_capacity:
+                worst = max(self.queue,
+                            key=lambda item: (item[0], item[1] * -1))
+                if PRIORITIES[priority] < worst[0]:
+                    self.queue.remove(worst)
+                    heapq.heapify(self.queue)
+                    self.metrics.count("actions_evicted_queue_full")
+                else:
+                    action.accepted = False
+                    self.metrics.count("actions_dropped_queue_full")
+                    self.save()
+                    return action
+            heapq.heappush(self.queue, (
+                PRIORITIES[action.priority], action.sequence, action))
             self.metrics.count("actions_scheduled")
+            self.save()
             return action
 
     def run_next(self, frame_age_ms: float = 0.0) -> Dict[str, Any]:
@@ -313,36 +622,69 @@ class PersistentController:
         # stop can interrupt immediately instead of waiting for a long
         # desktop action to finish first.
         with self.lock:
-            self.metrics.record("frame_age_ms", frame_age_ms)
             if not self.queue:
                 return {"ok": True, "idle": True, "queue_depth": 0}
-            _, _, action = heapq.heappop(self.queue)
+            _priority, _sequence, action = min(self.queue)
             if action.generation != self.generation:
+                heapq.heappop(self.queue)
                 self.metrics.count("stale_generation_actions_dropped")
-                return {"ok": True, "dropped_stale": action.name, "queue_depth": len(self.queue)}
-            if action.kind in {"click", "type", "key", "drag"} and frame_age_ms > self.frame_age_limit_ms:
-                self.metrics.count("stale_frame_actions_refused")
-                self.cursor.set("error", label="Sight was too old for a precise action")
-                return {"ok": False, "refused": "stale_frame", "action": action.name, "frame_age_ms": frame_age_ms}
-            if self.mode in {"dry_run", "guide"} and action.kind not in {"point", "observe"}:
-                self.metrics.count("guide_mode_actions_held")
+                self.save()
+                return {"ok": True, "dropped_stale": action.name,
+                        "queue_depth": len(self.queue)}
+            if self.mode in ("guide", "dry_run"):
+                if self._held_reported_sequence != action.sequence:
+                    self._held_reported_sequence = action.sequence
+                    self.metrics.count("guide_mode_actions_held")
                 self.cursor.set("paused", label="Guide mode held the action")
-                return {"ok": True, "held_by_mode": self.mode, "action": action.name}
-            if not self.armed and action.kind not in {"point", "observe"}:
+                self.save()
+                return {"ok": True, "held_by_mode": self.mode,
+                        "held": True, "action": action.name,
+                        "kind": action.kind,
+                        "queue_depth": len(self.queue),
+                        "held_depth": len(self.queue)}
+            measured_age = self.measured_frame_age_ms(action, frame_age_ms)
+            if measured_age is not None and math.isfinite(measured_age):
+                self.metrics.record("frame_age_ms", measured_age)
+            if not self.armed or self.armed_scope not in ("control", "full"):
+                heapq.heappop(self.queue)
                 self.metrics.count("disarmed_actions_refused")
-                return {"ok": False, "refused": "disarmed", "action": action.name}
+                self.save()
+                return {"ok": False, "refused": "disarmed",
+                        "action": action.name,
+                        "queue_depth": len(self.queue)}
+            if action.kind in FRAME_REQUIRED_KINDS and (
+                    measured_age is None
+                    or measured_age > self.frame_age_limit_ms):
+                heapq.heappop(self.queue)
+                self.metrics.count("stale_frame_actions_refused")
+                self.cursor.set(
+                    "error", label="Sight was too old for a precise action")
+                self.save()
+                return {"ok": False, "refused": "stale_frame",
+                        "action": action.name,
+                        "frame_age_ms": round(measured_age, 3)
+                        if measured_age is not None
+                        and math.isfinite(measured_age) else None,
+                        "queue_depth": len(self.queue)}
+            heapq.heappop(self.queue)
             payload = action.payload
-            self.cursor.set("working", payload.get("x"), payload.get("y"), label=action.name)
+            self.cursor.set("working", payload.get("x"), payload.get("y"),
+                            label=action.name)
         started = time.perf_counter()
         try:
             result = self.executor(action) or {}
+            if not isinstance(result, dict):
+                result = {"ok": bool(result)}
         except Exception as exc:
-            result = {"ok": False, "error": str(exc)}
+            result = {"ok": False, "error": str(exc)[:400]}
         latency = (time.perf_counter() - started) * 1000.0
         labels: List[str] = []
         if action.expect:
             try:
-                labels = [str(item) for item in self.observer()]
+                observed = self.observer()
+                if isinstance(observed, (list, tuple)):
+                    labels = [str(item)[:512]
+                              for item in list(observed)[:200]]
             except Exception:
                 labels = []
         with self.lock:
@@ -358,6 +700,9 @@ class PersistentController:
                     "verified": None,
                     "correction_queued": None,
                     "latency_ms": round(latency, 3),
+                    "frame_age_ms": round(measured_age, 3)
+                    if measured_age is not None
+                    and math.isfinite(measured_age) else None,
                     "result": result,
                 }
                 self.metrics.count("actions_executed")
@@ -371,13 +716,31 @@ class PersistentController:
                     self.metrics.count("verifications_passed")
                 else:
                     self.metrics.count("verifications_failed")
-                    attempt = int(payload.get("correction_attempt", 0) or 0)
-                    if attempt < 2:
-                        retry_payload = dict(payload)
-                        retry_payload["correction_attempt"] = attempt + 1
-                        correction = self.schedule(action.name, action.kind, priority="correction", payload=retry_payload, expect=action.expect).name
-                    else:
+                    if action.correction_key:
                         self.metrics.count("corrections_exhausted")
+                    else:
+                        key = "correction %d %d" % (
+                            action.generation, action.sequence)
+                        if self._remember_correction(key):
+                            retry_payload = dict(payload)
+                            retry_payload["correction_attempt"] = 1
+                            queued = self.schedule(
+                                action.name, action.kind,
+                                priority="correction",
+                                payload=retry_payload,
+                                expect=action.expect,
+                                correction_key=key,
+                                frame_captured_monotonic_ms=(
+                                    _monotonic_ms() - measured_age
+                                    if measured_age is not None
+                                    and math.isfinite(measured_age)
+                                    else action.frame_captured_monotonic_ms))
+                            if queued.accepted:
+                                correction = queued.name
+                            else:
+                                self.metrics.count("corrections_dropped_queue_full")
+                        else:
+                            self.metrics.count("duplicate_corrections_ignored")
             ok = bool(result.get("ok", True)) and verified is not False
             self.cursor.set("done" if ok else "error", label=action.name)
             self.last_result = {
@@ -387,23 +750,29 @@ class PersistentController:
                 "verified": verified,
                 "correction_queued": correction,
                 "latency_ms": round(latency, 3),
+                "frame_age_ms": round(measured_age, 3)
+                if measured_age is not None
+                and math.isfinite(measured_age) else None,
                 "result": result,
             }
             self.metrics.count("actions_executed")
             self.save()
             return dict(self.last_result, queue_depth=len(self.queue))
 
-
-    def drain(self, limit: int = 100, frame_age_ms: float = 0.0) -> List[Dict[str, Any]]:
+    def drain(self, limit: int = 100,
+              frame_age_ms: float = 0.0) -> List[Dict[str, Any]]:
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or not 0 <= limit <= 1000:
+            raise ValueError("drain limit is invalid")
         results = []
         for _ in range(limit):
             result = self.run_next(frame_age_ms=frame_age_ms)
             if result.get("idle"):
                 break
             results.append(result)
+            if result.get("held"):
+                break
             if result.get("correction_queued"):
-                # One correction attempt is enough in a single drain. A second
-                # failure stays visible instead of looping forever.
                 follow = self.run_next(frame_age_ms=frame_age_ms)
                 if not follow.get("idle"):
                     results.append(follow)

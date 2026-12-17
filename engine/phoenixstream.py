@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 import shutil
 import subprocess
 import threading
@@ -28,6 +29,52 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 HARDWARE_ENCODERS = ("h264_nvenc", "h264_qsv", "h264_amf", "h264_videotoolbox")
+MAX_FRAME_WIDTH = 16384
+MAX_FRAME_HEIGHT = 16384
+MAX_FRAME_PIXELS = 33554432
+MAX_ENCODED_BYTES = 67108864
+MAX_DECODE_PIXELS = MAX_FRAME_PIXELS
+MAX_PENDING_BATCHES = 8
+MAX_PENDING_TILES = 64
+MAX_PENDING_BYTES = 33554432
+MAX_DAMAGE_RECTANGLES = 4096
+MAX_REDACTION_RECTANGLES = 1024
+
+
+def _valid_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_frame(width: int, height: int,
+                    rgba: Optional[bytes] = None) -> None:
+    if not _valid_int(width) or not _valid_int(height):
+        raise ValueError("frame dimensions must be integers")
+    if width <= 0 or height <= 0:
+        raise ValueError("frame dimensions must be positive")
+    if width > MAX_FRAME_WIDTH or height > MAX_FRAME_HEIGHT:
+        raise ValueError("frame dimensions exceed the supported bound")
+    if width * height > MAX_FRAME_PIXELS:
+        raise ValueError("frame pixel count exceeds the supported bound")
+    if rgba is not None:
+        if not isinstance(rgba, (bytes, bytearray, memoryview)):
+            raise ValueError("frame pixels must be bytes")
+        if len(rgba) != width * height * 4:
+            raise ValueError("RGBA buffer has the wrong size")
+
+
+def _validate_origin(origin_x: int, origin_y: int) -> None:
+    if not _valid_int(origin_x) or not _valid_int(origin_y):
+        raise ValueError("frame origin must use integer coordinates")
+    if abs(origin_x) > 1000000 or abs(origin_y) > 1000000:
+        raise ValueError("frame origin exceeds the supported bound")
+
+
+def _validate_quality(quality: int) -> int:
+    if isinstance(quality, bool) or not isinstance(quality, (int, float)):
+        raise ValueError("quality must be a number")
+    if not math.isfinite(float(quality)):
+        raise ValueError("quality must be finite")
+    return max(1, min(100, int(quality)))
 
 
 def _png_chunk(kind: bytes, data: bytes) -> bytes:
@@ -40,6 +87,7 @@ def _png_chunk(kind: bytes, data: bytes) -> bytes:
 
 
 def encode_png_rgba(width: int, height: int, rgba: bytes) -> bytes:
+    _validate_frame(width, height, rgba)
     stride = width * 4
     raw = bytearray()
     for y in range(height):
@@ -67,14 +115,28 @@ def resize_rgba(width: int, height: int, rgba: bytes, max_width: int,
     ratios fall back to BOX averaging, which measured far faster
     than BILINEAR for downscale and averages honestly.
     """
-    if max_width <= 0 or width <= max_width:
+    _validate_frame(width, height, rgba)
+    if pixel_format not in ("RGBA", "BGRA"):
+        raise ValueError("pixel format must be RGBA or BGRA")
+    if not _valid_int(max_width) or max_width <= 0 \
+            or max_width > MAX_FRAME_WIDTH:
+        raise ValueError("maximum width exceeds the supported bound")
+    if width <= max_width:
         if pixel_format == "BGRA":
             # Same size still needs channel order fixed for encoders.
-            from PIL import Image
+            try:
+                import numpy as np
 
-            return width, height, Image.frombytes(
-                "RGBA", (width, height), rgba, "raw", "BGRA").tobytes()
-        return width, height, rgba
+                frame = np.frombuffer(rgba, dtype=np.uint8).reshape(
+                    height, width, 4)
+                return width, height, np.ascontiguousarray(
+                    frame[:, :, [2, 1, 0, 3]]).tobytes()
+            except Exception:
+                swapped = bytearray(rgba)
+                swapped[0::4] = rgba[2::4]
+                swapped[2::4] = rgba[0::4]
+                return width, height, bytes(swapped)
+        return width, height, bytes(rgba)
     factor = -(-width // max_width)  # ceil
     if factor >= 2 and width / factor >= max_width * 0.7:
         try:
@@ -130,6 +192,10 @@ def redact_rgba(
     rectangles: Sequence[Dict[str, int]],
 ) -> Tuple[bytes, int]:
     """Paint privacy zones and blocked windows out before encoding."""
+    _validate_origin(origin_x, origin_y)
+    _validate_frame(width, height, rgba)
+    if len(rectangles) > MAX_REDACTION_RECTANGLES:
+        raise ValueError("too many redaction rectangles")
     if not rectangles:
         return rgba, 0
     pixels = bytearray(rgba)
@@ -150,6 +216,10 @@ def redact_rgba(
 
 
 def frame_signature(width: int, height: int, rgba: bytes, columns: int = 8, rows: int = 5) -> List[str]:
+    _validate_frame(width, height, rgba)
+    if not _valid_int(columns) or not _valid_int(rows) \
+            or not 1 <= columns <= 64 or not 1 <= rows <= 64:
+        raise ValueError("signature grid exceeds the supported bound")
     signature: List[str] = []
     for row in range(rows):
         for column in range(columns):
@@ -165,6 +235,10 @@ def frame_signature(width: int, height: int, rgba: bytes, columns: int = 8, rows
 
 
 def changed_regions(previous: Sequence[str], current: Sequence[str], columns: int = 8) -> List[Dict[str, int]]:
+    if not _valid_int(columns) or not 1 <= columns <= 64:
+        raise ValueError("signature columns exceed the supported bound")
+    if len(previous) > 4096 or len(current) > 4096:
+        raise ValueError("signature exceeds the supported bound")
     regions = []
     for index, value in enumerate(current):
         if index >= len(previous) or value != previous[index]:
@@ -212,34 +286,40 @@ class EncoderProbe:
         return list(found)
 
     def encode(self, width: int, height: int, rgba: bytes, quality: int = 72, prefer_hardware: bool = True) -> Tuple[bytes, str, str]:
-        if prefer_hardware:
+        _validate_frame(width, height, rgba)
+        quality = _validate_quality(quality)
+        # Hardware codecs need even dimensions. Cropping an odd edge
+        # would make the encoded picture disagree with packet size,
+        # so odd frames use software and keep every pixel.
+        if prefer_hardware and width % 2 == 0 and height % 2 == 0 \
+                and width <= 8192 and height <= 8192:
             for name in self.available_hardware():
                 if name in self.broken:
                     continue
                 try:
                     data = self._encode_hardware(name, width, height, rgba)
+                    if not data or len(data) > MAX_ENCODED_BYTES:
+                        raise RuntimeError("hardware encoder output exceeds the bound")
                     self.last_encoder = name
                     self.hardware_frames += 1
                     return data, "h264", name
                 except Exception:
-                    self.broken.append(name)
+                    if name not in self.broken:
+                        self.broken.append(name)
                     self._available = [item for item in (self._available or []) if item != name]
         data, image_format = self._encode_software(width, height, rgba, quality)
+        if not data or len(data) > MAX_ENCODED_BYTES:
+            raise RuntimeError("encoded frame exceeds the supported bound")
         self.last_encoder = "software"
         self.software_frames += 1
         return data, image_format, "software"
 
     def _encode_hardware(self, name: str, width: int, height: int, rgba: bytes) -> bytes:
-        even_width = width - (width % 2)
-        even_height = height - (height % 2)
-        if even_width <= 0 or even_height <= 0:
-            raise ValueError("frame too small for hardware encoding")
-        if even_width != width or even_height != height:
-            cropped = bytearray()
-            for y in range(even_height):
-                start = y * width * 4
-                cropped.extend(rgba[start : start + even_width * 4])
-            rgba = bytes(cropped)
+        _validate_frame(width, height, rgba)
+        if width % 2 or height % 2:
+            raise ValueError("hardware encoding requires even dimensions")
+        even_width = width
+        even_height = height
         result = subprocess.run(
             [
                 self.ffmpeg_path or "ffmpeg",
@@ -259,6 +339,8 @@ class EncoderProbe:
         return result.stdout
 
     def _encode_software(self, width: int, height: int, rgba: bytes, quality: int) -> Tuple[bytes, str]:
+        _validate_frame(width, height, rgba)
+        quality = _validate_quality(quality)
         try:
             from PIL import Image
 
@@ -308,26 +390,58 @@ class AdaptiveController:
         AdaptiveProfile(1920, 30.0, 80),
     )
 
+    BYTE_BUDGET_PER_SECOND = 4000000
+    MAX_FRAME_BYTES = 500000
+
     def __init__(self, start_index: int = 2) -> None:
+        if not _valid_int(start_index):
+            raise ValueError("ladder start index must be an integer")
         self.index = max(0, min(len(self.LADDER) - 1, start_index))
         self.good_streak = 0
         self.adjustments = 0
         self.last_reason = "balanced start"
+        self.frame_bytes_ema = 0.0
+        self.projected_bytes_per_second = 0.0
 
     @property
     def profile(self) -> AdaptiveProfile:
         return self.LADDER[self.index]
 
     def observe(self, encode_ms: float, frame_bytes: int, consumer_lag: int, age_ms: float) -> Dict[str, Any]:
+        values = (encode_ms, frame_bytes, consumer_lag, age_ms)
+        if any(isinstance(value, bool)
+               or not isinstance(value, (int, float))
+               or not math.isfinite(float(value)) or float(value) < 0
+               for value in values):
+            raise ValueError("adaptive measurements must be finite and nonnegative")
+        frame_bytes = min(int(frame_bytes), MAX_ENCODED_BYTES)
+        if self.frame_bytes_ema <= 0:
+            self.frame_bytes_ema = float(frame_bytes)
+        else:
+            self.frame_bytes_ema = (
+                self.frame_bytes_ema * 0.75 + frame_bytes * 0.25)
+        self.projected_bytes_per_second = (
+            self.frame_bytes_ema * self.profile.fps)
+        byte_pressure = (
+            self.projected_bytes_per_second > self.BYTE_BUDGET_PER_SECOND
+            or frame_bytes > self.MAX_FRAME_BYTES)
         # Frame age target is under 50 milliseconds. Pressure starts
-        # at the target, not hundreds of milliseconds past it.
-        pressure = age_ms > 50 or consumer_lag >= 2 or encode_ms > 35
-        headroom = age_ms < 35 and consumer_lag == 0 and encode_ms < 20
+        # at the target, not hundreds of milliseconds past it. Byte
+        # rate is pressure too: fast encode does not make a huge
+        # frame cheap to move.
+        pressure = age_ms > 50 or consumer_lag >= 2 or encode_ms > 35 \
+            or byte_pressure
+        headroom = age_ms < 35 and consumer_lag == 0 and encode_ms < 20 \
+            and self.projected_bytes_per_second \
+            < self.BYTE_BUDGET_PER_SECOND * 0.45 \
+            and frame_bytes <= 250000
         if pressure and self.index > 0:
             self.index -= 1
             self.adjustments += 1
             self.good_streak = 0
-            self.last_reason = "frame age or consumer lag high, step down"
+            self.last_reason = (
+                "frame byte rate high, step down" if byte_pressure
+                else "frame age or consumer lag high, step down")
         elif headroom:
             self.good_streak += 1
             if self.good_streak >= 12 and self.index < len(self.LADDER) - 1:
@@ -346,6 +460,10 @@ class AdaptiveController:
             "ladder_index": self.index,
             "adjustments": self.adjustments,
             "reason": self.last_reason,
+            "frame_bytes_ema": round(self.frame_bytes_ema, 1),
+            "projected_bytes_per_second": round(
+                self.projected_bytes_per_second, 1),
+            "byte_budget_per_second": self.BYTE_BUDGET_PER_SECOND,
         }
 
 
@@ -379,9 +497,12 @@ class FramePacket:
     tile_index: int = -1
     tile_count: int = 0
     resync: bool = False
+    origin_x: int = 0
+    origin_y: int = 0
 
     def age_ms(self, now: Optional[float] = None) -> float:
-        return round(((now if now is not None else time.monotonic()) - self.captured_monotonic) * 1000, 2)
+        current = now if now is not None else time.monotonic()
+        return round(max(0.0, current - self.captured_monotonic) * 1000, 2)
 
     def metadata(self) -> Dict[str, Any]:
         return {
@@ -415,6 +536,8 @@ class FramePacket:
             "tile_index": self.tile_index,
             "tile_count": self.tile_count,
             "resync": self.resync,
+            "origin_x": self.origin_x,
+            "origin_y": self.origin_y,
         }
 
 
@@ -428,14 +551,26 @@ class TemporalTracker:
     effect instead of treating every frame as an isolated screenshot.
     """
 
+    MAX_TIMELINE = 100
+
     def __init__(self, settle_seconds: float = 0.35) -> None:
-        self.settle_seconds = settle_seconds
+        if isinstance(settle_seconds, bool) \
+                or not isinstance(settle_seconds, (int, float)) \
+                or not math.isfinite(float(settle_seconds)) \
+                or not 0 <= float(settle_seconds) <= 10:
+            raise ValueError("settle seconds exceed the supported bound")
+        self.settle_seconds = float(settle_seconds)
         self.action_id = ""
         self.marked_sequence = 0
         self.marked_at = 0.0
         self.last_change_at = 0.0
         self.phase = "live"
         self.timeline: List[Dict[str, Any]] = []
+
+    def _record(self, record: Dict[str, Any]) -> None:
+        self.timeline.append(record)
+        if len(self.timeline) > self.MAX_TIMELINE:
+            del self.timeline[:len(self.timeline) - self.MAX_TIMELINE]
 
     def mark(self, action_id: str, last_sequence: int) -> Dict[str, Any]:
         self.action_id = action_id
@@ -444,7 +579,7 @@ class TemporalTracker:
         self.last_change_at = self.marked_at
         self.phase = "before"
         record = {"action_id": action_id, "phase": "before", "sequence": last_sequence, "at_epoch": time.time()}
-        self.timeline.append(record)
+        self._record(record)
         return record
 
     def classify(self, sequence: int, changed: bool) -> Tuple[str, str]:
@@ -457,17 +592,17 @@ class TemporalTracker:
             self.last_change_at = now
             if self.phase != "transition":
                 self.phase = "transition"
-                self.timeline.append({"action_id": self.action_id, "phase": "transition", "sequence": sequence, "at_epoch": time.time()})
+                self._record({"action_id": self.action_id, "phase": "transition", "sequence": sequence, "at_epoch": time.time()})
             return "transition", self.action_id
         if self.phase == "transition" and now - self.last_change_at >= self.settle_seconds:
             self.phase = "result"
-            self.timeline.append({"action_id": self.action_id, "phase": "result", "sequence": sequence, "at_epoch": time.time()})
+            self._record({"action_id": self.action_id, "phase": "result", "sequence": sequence, "at_epoch": time.time()})
             action_id = self.action_id
             self.action_id = ""
             return "result", action_id
         if self.phase == "before" and now - self.marked_at >= self.settle_seconds:
             self.phase = "result"
-            self.timeline.append({"action_id": self.action_id, "phase": "result", "sequence": sequence, "at_epoch": time.time(), "note": "no visible change"})
+            self._record({"action_id": self.action_id, "phase": "result", "sequence": sequence, "at_epoch": time.time(), "note": "no visible change"})
             action_id = self.action_id
             self.action_id = ""
             return "result", action_id
@@ -483,36 +618,79 @@ class TemporalTracker:
 
 
 class LatestFrameBuffer:
-    """Bounded backpressure. Slow consumers get the newest frame and a
-    dropped count, never an ever growing queue of stale frames."""
+    """Bounded backpressure. Slow consumers get the newest packet and
+    a dropped count, never an ever growing queue of stale frames.
+    Count and byte bounds both apply. The newest packet is kept even
+    when it alone exceeds the byte bound, so sight never goes blank
+    because one frame was large."""
 
-    def __init__(self, capacity: int = 4) -> None:
-        self.capacity = max(1, capacity)
+    MAX_CAPACITY = 64
+    MAX_BYTES = 268435456
+
+    def __init__(self, capacity: int = 4,
+                 max_bytes: int = 33554432) -> None:
+        if not _valid_int(capacity) or not _valid_int(max_bytes):
+            raise ValueError("buffer bounds must be integers")
+        self.capacity = max(1, min(self.MAX_CAPACITY, capacity))
+        self.max_bytes = max(1, min(self.MAX_BYTES, max_bytes))
         self.packets: List[FramePacket] = []
+        self.buffered_bytes = 0
         self.dropped = 0
         self.consumer_sequence = 0
+        self.consumer_seen = False
         self.condition = threading.Condition()
 
-    def put(self, packet: FramePacket) -> None:
+    def put(self, packet: FramePacket) -> bool:
+        if len(packet.data) > MAX_ENCODED_BYTES:
+            raise ValueError("packet exceeds the encoded size bound")
         with self.condition:
+            if self.packets and packet.sequence < self.packets[-1].sequence:
+                self.dropped += 1
+                return False
             self.packets.append(packet)
-            while len(self.packets) > self.capacity:
-                self.packets.pop(0)
+            self.buffered_bytes += len(packet.data)
+            while len(self.packets) > 1 and (
+                    len(self.packets) > self.capacity
+                    or self.buffered_bytes > self.max_bytes):
+                stale = self.packets.pop(0)
+                self.buffered_bytes -= len(stale.data)
                 self.dropped += 1
             self.condition.notify_all()
+            return True
 
     def latest(self) -> Optional[FramePacket]:
         with self.condition:
-            return self.packets[-1] if self.packets else None
+            if not self.packets:
+                return None
+            packet = self.packets[-1]
+            self.consumer_seen = True
+            self.consumer_sequence = max(
+                self.consumer_sequence, packet.sequence)
+            return packet
 
-    def next_after(self, sequence: int, timeout: float = 5.0) -> Optional[FramePacket]:
-        deadline = time.monotonic() + timeout
+    def next_after(self, sequence: int,
+                   timeout: float = 5.0) -> Optional[FramePacket]:
+        if not _valid_int(sequence) or sequence < 0:
+            raise ValueError("sequence must be a nonnegative integer")
+        if isinstance(timeout, bool) \
+                or not isinstance(timeout, (int, float)) \
+                or not math.isfinite(float(timeout)) \
+                or not 0 <= float(timeout) <= 60:
+            raise ValueError("timeout exceeds the supported bound")
+        deadline = time.monotonic() + float(timeout)
         with self.condition:
+            self.consumer_seen = True
             while True:
-                for packet in self.packets:
-                    if packet.sequence > sequence:
-                        self.consumer_sequence = packet.sequence
-                        return packet
+                if self.packets and self.packets[-1].sequence > sequence:
+                    packet = self.packets[-1]
+                    skipped = len({
+                        item.sequence for item in self.packets
+                        if max(sequence, self.consumer_sequence)
+                        < item.sequence < packet.sequence})
+                    self.dropped += skipped
+                    self.consumer_sequence = max(
+                        self.consumer_sequence, packet.sequence)
+                    return packet
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
@@ -520,19 +698,27 @@ class LatestFrameBuffer:
 
     def lag(self) -> int:
         with self.condition:
-            if not self.packets:
+            if not self.packets or not self.consumer_seen:
                 return 0
-            return max(0, self.packets[-1].sequence - self.consumer_sequence)
+            return max(0, self.packets[-1].sequence
+                       - self.consumer_sequence)
 
     def state(self) -> Dict[str, Any]:
         with self.condition:
+            lag = 0
+            if self.packets and self.consumer_seen:
+                lag = max(0, self.packets[-1].sequence
+                          - self.consumer_sequence)
             return {
                 "capacity": self.capacity,
+                "max_bytes": self.max_bytes,
                 "buffered": len(self.packets),
+                "buffered_bytes": self.buffered_bytes,
                 "dropped_stale": self.dropped,
                 "consumer_sequence": self.consumer_sequence,
+                "consumer_seen": self.consumer_seen,
                 "latest_sequence": self.packets[-1].sequence if self.packets else 0,
-                "lag": self.lag(),
+                "lag": lag,
             }
 
 
@@ -540,22 +726,34 @@ class ReconnectPolicy:
     """Resume from the last seen sequence with capped backoff and gap
     reporting, so a dropped transport never restarts sight from zero."""
 
+    MAX_GAPS = 50
+
     def __init__(self, base_seconds: float = 0.25, cap_seconds: float = 5.0) -> None:
-        self.base_seconds = base_seconds
-        self.cap_seconds = cap_seconds
+        for value in (base_seconds, cap_seconds):
+            if isinstance(value, bool) \
+                    or not isinstance(value, (int, float)) \
+                    or not math.isfinite(float(value)) \
+                    or not 0 < float(value) <= 60:
+                raise ValueError("reconnect delay exceeds the supported bound")
+        self.base_seconds = float(base_seconds)
+        self.cap_seconds = max(self.base_seconds, float(cap_seconds))
         self.attempts = 0
         self.last_sequence = 0
         self.gaps: List[Dict[str, int]] = []
 
     def delay(self) -> float:
         self.attempts += 1
-        return min(self.cap_seconds, self.base_seconds * (2 ** (self.attempts - 1)))
+        return min(self.cap_seconds, self.base_seconds * (2 ** min(20, self.attempts - 1)))
 
     def observe(self, sequence: int) -> Dict[str, Any]:
+        if not _valid_int(sequence) or sequence < 0:
+            raise ValueError("sequence must be a nonnegative integer")
         gap = 0
         if self.last_sequence and sequence > self.last_sequence + 1:
             gap = sequence - self.last_sequence - 1
             self.gaps.append({"after": self.last_sequence, "before": sequence, "missed": gap})
+            if len(self.gaps) > self.MAX_GAPS:
+                del self.gaps[:len(self.gaps) - self.MAX_GAPS]
         self.last_sequence = max(self.last_sequence, sequence)
         self.attempts = 0
         return {"sequence": sequence, "missed": gap, "resume_from": self.last_sequence}
@@ -576,6 +774,8 @@ def plan_crop(
     rect: Optional[Dict[str, int]] = None,
 ) -> Dict[str, int]:
     """High resolution crop on demand, clamped to the real screen."""
+    _validate_origin(origin_x, origin_y)
+    _validate_frame(width, height)
     if rect:
         left = max(origin_x, int(rect.get("left", origin_x)))
         top = max(origin_y, int(rect.get("top", origin_y)))
@@ -596,8 +796,14 @@ def plan_crop(
 
 
 def crop_point_to_screen(crop: Dict[str, int], image_width: int, image_height: int, x: float, y: float) -> Dict[str, int]:
-    if image_width <= 0 or image_height <= 0:
-        raise ValueError("crop image dimensions must be positive")
+    _validate_frame(image_width, image_height)
+    for value in (x, y):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(float(value)):
+            raise ValueError("crop point must be finite")
+    if not 0 <= float(x) <= image_width \
+            or not 0 <= float(y) <= image_height:
+        raise ValueError("crop point is outside the crop image")
     screen_x = round(crop["left"] + x * crop["width"] / image_width)
     screen_y = round(crop["top"] + y * crop["height"] / image_height)
     return {"x": int(screen_x), "y": int(screen_y)}
@@ -607,12 +813,17 @@ class VisualStreamEngine:
     """Continuous capture side pipeline fed by any screenshot source."""
 
     def __init__(self, heartbeat_seconds: float = 1.0, buffer_capacity: int = 4) -> None:
+        if isinstance(heartbeat_seconds, bool) \
+                or not isinstance(heartbeat_seconds, (int, float)) \
+                or not math.isfinite(float(heartbeat_seconds)) \
+                or not 0 <= float(heartbeat_seconds) <= 60:
+            raise ValueError("heartbeat seconds exceed the supported bound")
         self.encoder = EncoderProbe()
         self.adaptive = AdaptiveController()
         self.temporal = TemporalTracker()
         self.buffer = LatestFrameBuffer(buffer_capacity)
         self.reconnect = ReconnectPolicy()
-        self.heartbeat_seconds = heartbeat_seconds
+        self.heartbeat_seconds = float(heartbeat_seconds)
         self.sequence = 0
         self.last_hash = ""
         self.last_signature: List[str] = []
@@ -624,6 +835,7 @@ class VisualStreamEngine:
         self.bytes_saved = 0
         self.full_frame_bytes = 0
         self.last_packet: Optional[FramePacket] = None
+        self.last_captured_monotonic = 0.0
         self.last_damage_coverage = 0.0
         self.lock = threading.RLock()
         # Composite validity. The producer keeps a raw shadow of
@@ -644,28 +856,35 @@ class VisualStreamEngine:
         self.shadow_mismatches = 0
         self.last_shadow_diff_pixels = 0
         self.tile_batches_sent = 0
+        self.tile_encode_failures = 0
+        self.last_tile_error = ""
         self._shadow: Optional[bytearray] = None
         self._shadow_dims: Optional[Tuple[int, int, int, int, str]] = None
+        self._shadow_version = 0
 
     def request_resync(self, reason: str) -> None:
         with self.lock:
             self.needs_resync = True
-            self.resync_reason = reason
+            self.resync_reason = str(reason)[:500]
 
     @staticmethod
     def _normalize_rgba(width: int, height: int, rgba: bytes,
                         pixel_format: str) -> bytes:
+        _validate_frame(width, height, rgba)
+        if pixel_format not in ("RGBA", "BGRA"):
+            raise ValueError("pixel format must be RGBA or BGRA")
         if pixel_format != "BGRA":
-            return rgba
+            return bytes(rgba)
         try:
             import numpy as np
             frame = np.frombuffer(rgba, dtype=np.uint8).reshape(
                 height, width, 4)
             return np.ascontiguousarray(frame[:, :, [2, 1, 0, 3]]).tobytes()
         except Exception:
-            from PIL import Image
-            return Image.frombytes(
-                "RGBA", (width, height), rgba, "raw", "BGRA").tobytes()
+            swapped = bytearray(rgba)
+            swapped[0::4] = rgba[2::4]
+            swapped[2::4] = rgba[0::4]
+            return bytes(swapped)
 
     def ingest(
         self,
@@ -697,12 +916,37 @@ class VisualStreamEngine:
         Capture timestamps come from the capture itself so frame age
         measures real sight age, not ingest time.
         """
-        if len(rgba) != width * height * 4:
-            raise ValueError("RGBA buffer has the wrong size")
+        _validate_origin(origin_x, origin_y)
+        _validate_frame(width, height, rgba)
+        if pixel_format not in ("RGBA", "BGRA"):
+            raise ValueError("pixel format must be RGBA or BGRA")
+        if context_width is not None and (
+                not _valid_int(context_width)
+                or not 16 <= context_width <= MAX_FRAME_WIDTH):
+            raise ValueError("context width exceeds the supported bound")
+        if quality is not None:
+            quality = _validate_quality(quality)
+        if damage_regions is not None \
+                and len(damage_regions) > MAX_DAMAGE_RECTANGLES:
+            raise ValueError("too many damage rectangles")
+        if isinstance(capture_ms, bool) \
+                or not isinstance(capture_ms, (int, float)) \
+                or not math.isfinite(float(capture_ms)) \
+                or not 0 <= float(capture_ms) <= 60000:
+            raise ValueError("capture milliseconds exceed the supported bound")
+        now_monotonic = time.monotonic()
         if captured_monotonic is None:
-            captured_monotonic = time.monotonic()
+            captured_monotonic = now_monotonic
         if captured_epoch is None:
             captured_epoch = time.time()
+        for stamp in (captured_monotonic, captured_epoch):
+            if isinstance(stamp, bool) \
+                    or not isinstance(stamp, (int, float)) \
+                    or not math.isfinite(float(stamp)) or float(stamp) < 0:
+                raise ValueError("capture timestamps must be finite")
+        # A capture stamp from the future would report negative age.
+        captured_monotonic = min(float(captured_monotonic), now_monotonic)
+        captured_epoch = float(captured_epoch)
         redacted, redactions = redact_rgba(origin_x, origin_y, width, height, rgba, rectangles)
         if damage_regions is not None:
             # Damage is change truth. Hashing and signature scanning
@@ -717,6 +961,10 @@ class VisualStreamEngine:
             regions = changed_regions(self.last_signature, signature) if self.last_signature else []
             changed = digest != self.last_hash
         with self.lock:
+            # Packet capture time never moves backward, even when a
+            # backend hands over a stale or reordered stamp.
+            captured_monotonic = max(
+                captured_monotonic, self.last_captured_monotonic)
             self.frames_captured += 1
             quiet_long_enough = captured_monotonic - self.last_sent_at >= self.heartbeat_seconds
             if damage_regions is not None and not damage_regions \
@@ -735,7 +983,10 @@ class VisualStreamEngine:
             target_width = width if composite_base else (
                 min(context_width, profile.width)
                 if context_width else profile.width)
-            target_quality = quality or profile.quality
+            target_quality = quality if quality is not None else profile.quality
+            if composite_base and target_width != width:
+                raise ValueError(
+                    "composite base frame must be native resolution")
             scaled_width, scaled_height, scaled = resize_rgba(
                 width, height, redacted, target_width,
                 pixel_format=pixel_format)
@@ -744,6 +995,10 @@ class VisualStreamEngine:
                 scaled_width, scaled_height, scaled, target_quality, prefer_hardware=prefer_hardware
             )
             encode_ms = round((time.monotonic() - encode_started) * 1000, 2)
+            if composite_base and (scaled_width != width
+                                   or scaled_height != height):
+                raise ValueError(
+                    "composite base frame must be native resolution")
             self.sequence += 1
             phase, action_id = self.temporal.classify(self.sequence, changed)
             packet = FramePacket(
@@ -770,11 +1025,10 @@ class VisualStreamEngine:
                                 if damage_regions is not None else None),
                 frame_kind="full" if composite_base else "context",
                 resync=bool(composite_base),
+                origin_x=origin_x,
+                origin_y=origin_y,
             )
             if composite_base:
-                if scaled_width != width or scaled_height != height:
-                    raise ValueError(
-                        "composite base frame must be native resolution")
                 self.composite_generation += 1
                 self.composite_sequence += 1
                 self.composite_base_sequence = self.sequence
@@ -784,12 +1038,14 @@ class VisualStreamEngine:
                 self._shadow = bytearray(redacted)
                 self._shadow_dims = (origin_x, origin_y, width, height,
                                      pixel_format)
+                self._shadow_version += 1
                 self.needs_resync = False
                 self.resync_reason = ""
                 self.resync_count += 1
             self.last_hash = digest
             self.last_signature = signature
             self.last_sent_at = captured_monotonic
+            self.last_captured_monotonic = captured_monotonic
             self.last_packet = packet
             self.frames_sent += 1
             self.bytes_sent += len(data)
@@ -811,6 +1067,26 @@ class VisualStreamEngine:
         quality: int = 88,
     ) -> FramePacket:
         """Full resolution crop, never downscaled by the context profile."""
+        _validate_origin(origin_x, origin_y)
+        _validate_frame(width, height, rgba)
+        quality = _validate_quality(quality)
+        try:
+            crop_left = int(crop["left"])
+            crop_top = int(crop["top"])
+            crop_width = int(crop["width"])
+            crop_height = int(crop["height"])
+        except Exception as exc:
+            raise ValueError("crop rectangle is invalid") from exc
+        _validate_frame(crop_width, crop_height)
+        if crop_left < origin_x or crop_top < origin_y \
+                or crop_left + crop_width > origin_x + width \
+                or crop_top + crop_height > origin_y + height:
+            raise ValueError("crop rectangle is outside the frame")
+        if int(crop.get("right", crop_left + crop_width)) \
+                != crop_left + crop_width \
+                or int(crop.get("bottom", crop_top + crop_height)) \
+                != crop_top + crop_height:
+            raise ValueError("crop rectangle edges disagree with its size")
         redacted, redactions = redact_rgba(origin_x, origin_y, width, height, rgba, rectangles)
         left = crop["left"] - origin_x
         top = crop["top"] - origin_y
@@ -844,7 +1120,11 @@ class VisualStreamEngine:
                 redactions=redactions,
                 encode_ms=encode_ms,
                 crop=dict(crop),
+                origin_x=origin_x,
+                origin_y=origin_y,
             )
+            self.last_captured_monotonic = max(
+                self.last_captured_monotonic, packet.captured_monotonic)
             self.frames_sent += 1
             self.bytes_sent += len(data)
             self.buffer.put(packet)
@@ -868,8 +1148,18 @@ class VisualStreamEngine:
         Privacy rectangles are painted in crop coordinates before
         encoding, same as full frame redaction.
         """
-        if len(crop_rgba) != crop["width"] * crop["height"] * 4:
-            raise ValueError("crop RGBA buffer has the wrong size")
+        quality = _validate_quality(quality)
+        try:
+            _validate_origin(int(crop["left"]), int(crop["top"]))
+            _validate_frame(int(crop["width"]), int(crop["height"]),
+                            crop_rgba)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("crop rectangle or buffer is invalid") from exc
+        if captured_monotonic is not None and (
+                isinstance(captured_monotonic, bool)
+                or not isinstance(captured_monotonic, (int, float))
+                or not math.isfinite(float(captured_monotonic))):
+            raise ValueError("capture timestamp must be finite")
         redacted, redactions = redact_rgba(
             crop["left"], crop["top"], crop["width"], crop["height"],
             crop_rgba, rectangles)
@@ -880,11 +1170,14 @@ class VisualStreamEngine:
         encode_ms = round((time.monotonic() - encode_started) * 1000, 2)
         with self.lock:
             self.sequence += 1
+            stamp = (float(captured_monotonic)
+                     if captured_monotonic is not None
+                     else time.monotonic())
+            stamp = max(min(stamp, time.monotonic()),
+                        self.last_captured_monotonic)
             packet = FramePacket(
                 sequence=self.sequence,
-                captured_monotonic=(captured_monotonic
-                                    if captured_monotonic is not None
-                                    else time.monotonic()),
+                captured_monotonic=stamp,
                 captured_epoch=(captured_epoch if captured_epoch is not None
                                 else time.time()),
                 width=crop["width"],
@@ -903,7 +1196,11 @@ class VisualStreamEngine:
                 crop=dict(crop),
                 capture_method=capture_method,
                 capture_ms=capture_ms,
+                origin_x=int(crop["left"]),
+                origin_y=int(crop["top"]),
             )
+            self.last_captured_monotonic = max(
+                self.last_captured_monotonic, packet.captured_monotonic)
             self.frames_sent += 1
             self.bytes_sent += len(data)
             self.buffer.put(packet)
@@ -938,24 +1235,52 @@ class VisualStreamEngine:
         context frame instead, and this method says so by returning
         an empty list with the coverage recorded in state.
         """
-        if len(rgba) != width * height * 4:
-            raise ValueError("RGBA buffer has the wrong size")
+        _validate_origin(origin_x, origin_y)
+        _validate_frame(width, height, rgba)
+        quality = _validate_quality(quality)
+        if pixel_format not in ("RGBA", "BGRA"):
+            raise ValueError("pixel format must be RGBA or BGRA")
+        if not _valid_int(tile_width) or not _valid_int(tile_height) \
+                or not 16 <= tile_width <= 4096 \
+                or not 16 <= tile_height <= 4096:
+            raise ValueError("tile dimensions exceed the supported bound")
+        if len(damage_regions) > MAX_DAMAGE_RECTANGLES:
+            raise ValueError("too many damage rectangles")
         if captured_monotonic is None:
             captured_monotonic = time.monotonic()
         if captured_epoch is None:
             captured_epoch = time.time()
+        for stamp in (captured_monotonic, captured_epoch):
+            if isinstance(stamp, bool) \
+                    or not isinstance(stamp, (int, float)) \
+                    or not math.isfinite(float(stamp)) or float(stamp) < 0:
+                raise ValueError("capture timestamps must be finite")
+        captured_monotonic = min(float(captured_monotonic),
+                                 time.monotonic())
+        captured_epoch = float(captured_epoch)
         tiles: Dict[Tuple[int, int], Dict[str, int]] = {}
-        covered = 0
+        clipped_rects: List[Tuple[int, int, int, int]] = []
         for rect in damage_regions:
-            left = max(0, int(rect.get("x", rect.get("left", 0))) - origin_x)
-            top = max(0, int(rect.get("y", rect.get("top", 0))) - origin_y)
-            rect_w = int(rect.get("width", int(rect.get("right", left)) - left))
-            rect_h = int(rect.get("height", int(rect.get("bottom", top)) - top))
-            right = min(width, left + max(0, rect_w))
-            bottom = min(height, top + max(0, rect_h))
+            try:
+                left_abs = int(rect.get("x", rect.get("left", origin_x)))
+                top_abs = int(rect.get("y", rect.get("top", origin_y)))
+                if "width" in rect:
+                    right_abs = left_abs + int(rect["width"])
+                else:
+                    right_abs = int(rect.get("right", left_abs))
+                if "height" in rect:
+                    bottom_abs = top_abs + int(rect["height"])
+                else:
+                    bottom_abs = int(rect.get("bottom", top_abs))
+            except Exception:
+                continue
+            left = max(0, left_abs - origin_x)
+            top = max(0, top_abs - origin_y)
+            right = min(width, right_abs - origin_x)
+            bottom = min(height, bottom_abs - origin_y)
             if right <= left or bottom <= top:
                 continue
-            covered += (right - left) * (bottom - top)
+            clipped_rects.append((left, top, right, bottom))
             for ty in range(top // tile_height, (bottom - 1) // tile_height + 1):
                 for tx in range(left // tile_width, (right - 1) // tile_width + 1):
                     tile_left = tx * tile_width
@@ -968,7 +1293,33 @@ class VisualStreamEngine:
                         "width": min(width, tile_left + tile_width) - tile_left,
                         "height": min(height, tile_top + tile_height) - tile_top,
                     }
-        coverage = covered / float(width * height) if width and height else 0.0
+        # Coverage is the union of damaged rectangles. Summing them
+        # double counts overlap and can refuse a small change that
+        # several overlapping rectangles report.
+        covered = 0
+        y_edges = sorted({edge for rect in clipped_rects
+                          for edge in (rect[1], rect[3])})
+        for top, bottom in zip(y_edges, y_edges[1:]):
+            intervals = sorted(
+                (rect[0], rect[2]) for rect in clipped_rects
+                if rect[1] <= top and rect[3] >= bottom)
+            merged_left = None
+            merged_right = None
+            row_width = 0
+            for left, right in intervals:
+                if merged_left is None:
+                    merged_left, merged_right = left, right
+                elif left <= merged_right:
+                    merged_right = max(merged_right, right)
+                else:
+                    row_width += merged_right - merged_left
+                    merged_left, merged_right = left, right
+            if merged_left is not None:
+                row_width += merged_right - merged_left
+            covered += row_width * (bottom - top)
+            if covered > width * height * 0.6:
+                break
+        coverage = covered / float(width * height)
         self.last_damage_coverage = round(coverage, 4)
         if not tiles:
             return []
@@ -981,6 +1332,10 @@ class VisualStreamEngine:
                 not self.needs_resync and self._shadow is not None
                 and self._shadow_dims == (origin_x, origin_y, width, height,
                                           pixel_format))
+            shadow_version = self._shadow_version
+            generation = self.composite_generation
+            base_sequence = self.composite_base_sequence
+            shadow = bytes(self._shadow or b"") if shadow_ok else b""
         if not shadow_ok:
             if not self.needs_resync:
                 self.request_resync("composite base missing or geometry changed")
@@ -995,8 +1350,6 @@ class VisualStreamEngine:
         # disappearance, rapid layout changes and drain capture
         # races all surface here as a mismatch and force resync.
         # Row span comparison avoids copying the full shadow.
-        with self.lock:
-            shadow = bytes(self._shadow or b"")
         covered_by_row: Dict[int, List[Tuple[int, int]]] = {}
         for tile in tiles.values():
             left = tile["left"] - origin_x
@@ -1056,43 +1409,77 @@ class VisualStreamEngine:
                 start = (y * width + left) * 4
                 candidate[start:start + row_bytes] = \
                     redacted[start:start + row_bytes]
-        packets: List[FramePacket] = []
         ordered_tiles = [tiles[key] for key in sorted(tiles)]
+        # Encode every tile before committing anything. Shadow,
+        # sequence and composite sequence advance only after the
+        # whole batch exists, so an encode failure midway can never
+        # leave the producer shadow ahead of what was published.
+        encoded: List[Tuple[Dict[str, int], bytes, str, str, float]] = []
+        try:
+            for tile in ordered_tiles:
+                left = tile["left"] - origin_x
+                top = tile["top"] - origin_y
+                try:
+                    import numpy as np
+
+                    frame = np.frombuffer(redacted, dtype=np.uint8).reshape(
+                        height, width, 4)
+                    piece = frame[top:top + tile["height"],
+                                  left:left + tile["width"]]
+                    if pixel_format == "BGRA":
+                        piece = piece[:, :, [2, 1, 0, 3]]
+                    tile_rgba = np.ascontiguousarray(piece).tobytes()
+                except Exception:
+                    rows = []
+                    for y in range(top, top + tile["height"]):
+                        start = (y * width + left) * 4
+                        if pixel_format == "BGRA":
+                            row = bytearray(
+                                redacted[start:start + tile["width"] * 4])
+                            red = bytes(row[0::4])
+                            row[0::4] = row[2::4]
+                            row[2::4] = red
+                            rows.append(bytes(row))
+                        else:
+                            rows.append(
+                                redacted[start:start + tile["width"] * 4])
+                    tile_rgba = b"".join(rows)
+                encode_started = time.monotonic()
+                data, image_format, encoder_name = self.encoder.encode(
+                    tile["width"], tile["height"], tile_rgba, quality,
+                    prefer_hardware=False)
+                encode_ms = round(
+                    (time.monotonic() - encode_started) * 1000, 2)
+                encoded.append((tile, data, image_format, encoder_name,
+                                encode_ms))
+        except Exception as exc:
+            # Shadow is still exactly the published composite, so a
+            # retry is safe. Record the failure without forcing a
+            # resync that the unchanged shadow does not need.
+            with self.lock:
+                self.tile_encode_failures += 1
+                self.last_tile_error = str(exc)[:500]
+            return []
+        packets: List[FramePacket] = []
         with self.lock:
+            if self.needs_resync \
+                    or self._shadow_version != shadow_version \
+                    or self.composite_generation != generation \
+                    or self.composite_base_sequence != base_sequence:
+                # Another batch or a resync landed while encoding.
+                # This candidate is stale and must not commit. The
+                # current shadow still matches published sight, so
+                # no extra resync is forced here.
+                return []
+            captured_monotonic = max(
+                captured_monotonic, self.last_captured_monotonic)
             self.sequence += 1
             batch_sequence = self.sequence
             self.composite_sequence += 1
             batch_composite_sequence = self.composite_sequence
-            generation = self.composite_generation
-            base_sequence = self.composite_base_sequence
-            self._shadow = candidate
-            self.tile_batches_sent += 1
-        for tile_index, tile in enumerate(ordered_tiles):
-            left = tile["left"] - origin_x
-            top = tile["top"] - origin_y
-            try:
-                import numpy as np
-
-                frame = np.frombuffer(redacted, dtype=np.uint8).reshape(
-                    height, width, 4)
-                piece = frame[top:top + tile["height"],
-                              left:left + tile["width"]]
-                if pixel_format == "BGRA":
-                    piece = piece[:, :, [2, 1, 0, 3]]
-                tile_rgba = np.ascontiguousarray(piece).tobytes()
-            except Exception:
-                rows = []
-                for y in range(top, top + tile["height"]):
-                    start = (y * width + left) * 4
-                    rows.append(redacted[start:start + tile["width"] * 4])
-                tile_rgba = b"".join(rows)
-            encode_started = time.monotonic()
-            data, image_format, encoder_name = self.encoder.encode(
-                tile["width"], tile["height"], tile_rgba, quality,
-                prefer_hardware=False)
-            encode_ms = round((time.monotonic() - encode_started) * 1000, 2)
-            with self.lock:
-                phase, action_id = self.temporal.classify(batch_sequence, True)
+            phase, action_id = self.temporal.classify(batch_sequence, True)
+            for tile_index, (tile, data, image_format, encoder_name,
+                             encode_ms) in enumerate(encoded):
                 packet = FramePacket(
                     sequence=batch_sequence,
                     captured_monotonic=captured_monotonic,
@@ -1112,13 +1499,22 @@ class VisualStreamEngine:
                     base_sequence=base_sequence,
                     tile_index=tile_index,
                     tile_count=len(ordered_tiles),
+                    origin_x=origin_x,
+                    origin_y=origin_y,
                 )
-                self.frames_sent += 1
-                self.bytes_sent += len(data)
-                self.bytes_saved += max(0, len(rgba) - len(data))
-                self.last_packet = packet
-                self.buffer.put(packet)
                 packets.append(packet)
+            self._shadow = candidate
+            self._shadow_version += 1
+            self.tile_batches_sent += 1
+            total_bytes = sum(len(packet.data) for packet in packets)
+            self.frames_sent += len(packets)
+            self.bytes_sent += total_bytes
+            self.bytes_saved += max(0, len(rgba) - total_bytes)
+            self.last_packet = packets[-1]
+            self.last_sent_at = captured_monotonic
+            self.last_captured_monotonic = captured_monotonic
+            for packet in packets:
+                self.buffer.put(packet)
         return packets
 
     def mark_action(self, action_id: str) -> Dict[str, Any]:
@@ -1153,6 +1549,8 @@ class VisualStreamEngine:
                 "shadow_mismatches": self.shadow_mismatches,
                 "last_shadow_diff_pixels": self.last_shadow_diff_pixels,
                 "tile_batches_sent": self.tile_batches_sent,
+                "tile_encode_failures": self.tile_encode_failures,
+                "last_tile_error": self.last_tile_error,
             },
         }
 
@@ -1167,18 +1565,33 @@ class CompositeAssembler:
     missing predecessor, generation changes and geometry changes
     never publish. They mark the composite invalid and require a
     full frame resync. Tiles arriving out of order inside one batch
-    are fine. Batches arriving out of order are buffered and only
-    published in sequence order once the predecessor lands.
+    are fine. Batches arriving out of order are buffered within a
+    hard count and byte bound and only published in sequence order
+    once the predecessor lands. Capture time and sequence only move
+    forward, tile paste is relative to the base frame origin, and
+    decode refuses oversized pictures before loading pixels.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_pending_batches: int = MAX_PENDING_BATCHES,
+                 max_pending_bytes: int = MAX_PENDING_BYTES) -> None:
+        if not _valid_int(max_pending_batches) \
+                or not _valid_int(max_pending_bytes):
+            raise ValueError("pending bounds must be integers")
+        self.max_pending_batches = max(
+            1, min(MAX_PENDING_BATCHES, max_pending_batches))
+        self.max_pending_bytes = max(
+            1, min(MAX_PENDING_BYTES, max_pending_bytes))
         self.lock = threading.RLock()
         self.image = None
         self.generation = 0
         self.base_sequence = 0
+        self.origin_x = 0
+        self.origin_y = 0
         self.published_sequence = 0
         self.published_composite_sequence = 0
+        self.published_capture_monotonic_ns = 0
         self.pending: Dict[int, Dict[str, Any]] = {}
+        self.pending_bytes = 0
         self.valid = False
         self.needs_resync = True
         self.resync_reason = "no base frame yet"
@@ -1191,103 +1604,250 @@ class CompositeAssembler:
     def _invalidate(self, reason: str) -> Dict[str, Any]:
         self.valid = False
         self.needs_resync = True
-        self.resync_reason = reason
+        self.resync_reason = str(reason)[:500]
         self.invalid_count += 1
         self.pending.clear()
-        return {"status": "invalid", "reason": reason,
+        self.pending_bytes = 0
+        return {"status": "invalid", "reason": self.resync_reason,
                 "needs_resync": True}
 
     @staticmethod
-    def _decode(payload: bytes):
+    def _meta_int(metadata: Dict[str, Any], name: str,
+                  default: Optional[int] = None) -> int:
+        value = metadata.get(name, default)
+        if isinstance(value, bool) or value is None:
+            raise ValueError("metadata field %s is invalid" % name)
+        if isinstance(value, float):
+            if not math.isfinite(value) or value != int(value):
+                raise ValueError("metadata field %s is invalid" % name)
+            value = int(value)
+        if not isinstance(value, int):
+            raise ValueError("metadata field %s is invalid" % name)
+        return value
+
+    @staticmethod
+    def _decode(payload: bytes, expected_width: int,
+                expected_height: int):
+        if not isinstance(payload, (bytes, bytearray, memoryview)):
+            raise ValueError("payload must be bytes")
+        if not payload or len(payload) > MAX_ENCODED_BYTES:
+            raise ValueError("payload size exceeds the supported bound")
+        _validate_frame(expected_width, expected_height)
         from PIL import Image
-        image = Image.open(io.BytesIO(payload))
+
+        try:
+            image = Image.open(io.BytesIO(bytes(payload)))
+        except Exception as exc:
+            if "pixel" in str(exc).lower() or "bomb" in str(exc).lower():
+                raise ValueError(
+                    "decoded pixel count exceeds the limit") from exc
+            raise
+        if image.format not in ("JPEG", "PNG"):
+            raise ValueError("unsupported composite image format")
+        # Header size is known before load. Refuse a decompression
+        # bomb here, before any pixel allocation happens.
+        if image.width <= 0 or image.height <= 0 \
+                or image.width > MAX_FRAME_WIDTH \
+                or image.height > MAX_FRAME_HEIGHT \
+                or image.width * image.height > MAX_DECODE_PIXELS:
+            raise ValueError("decoded pixel count exceeds the limit")
+        if image.width != expected_width or image.height != expected_height:
+            raise ValueError("decoded geometry mismatch")
         image.load()
-        return image.convert("RGB")
+        converted = image.convert("RGB")
+        if converted.width != expected_width \
+                or converted.height != expected_height:
+            raise ValueError("decoded geometry mismatch")
+        return converted
 
     def feed(self, metadata: Dict[str, Any],
              payload: bytes) -> Dict[str, Any]:
+        if not isinstance(metadata, dict):
+            return {"status": "ignored", "reason": "metadata is invalid"}
         kind = str(metadata.get("frame_kind", "context"))
         if kind not in ("full", "tile"):
             return {"status": "ignored", "reason": "not a composite frame"}
         with self.lock:
-            if kind == "full":
-                try:
-                    image = self._decode(payload)
-                except Exception as exc:
-                    return self._invalidate("full frame decode failed: %s" % exc)
-                if (image.width != int(metadata.get("source_width", image.width))
-                        or image.height != int(metadata.get("source_height", image.height))):
-                    return self._invalidate("full frame geometry mismatch")
-                self.image = image
-                self.generation = int(metadata.get("composite_generation", 0))
-                self.base_sequence = int(metadata.get("base_sequence", 0))
-                self.published_sequence = int(metadata.get("sequence", 0))
-                self.published_composite_sequence = int(
-                    metadata.get("composite_sequence", 0))
-                self.pending.clear()
-                self.valid = True
-                self.needs_resync = False
-                self.resync_reason = ""
-                self.published_count += 1
-                self.last_metadata = dict(metadata)
-                self.published_monotonic_ns = time.monotonic_ns()
-                return {"status": "published", "kind": "full",
-                        "sequence": self.published_sequence,
-                        "composite_sequence": self.published_composite_sequence}
-            # Tile batch member.
-            generation = int(metadata.get("composite_generation", 0))
-            base = int(metadata.get("base_sequence", 0))
-            composite_sequence = int(metadata.get("composite_sequence", 0))
-            index = int(metadata.get("tile_index", -1))
-            count = int(metadata.get("tile_count", 0))
-            if not self.valid or self.image is None:
-                return self._invalidate("tile batch without a valid base frame")
-            if generation != self.generation or base != self.base_sequence:
-                return self._invalidate(
-                    "tile generation or base does not match composite")
-            if composite_sequence <= self.published_composite_sequence:
+            try:
+                return self._feed_locked(kind, metadata, payload)
+            except ValueError as exc:
+                return self._invalidate(str(exc))
+
+    def _feed_locked(self, kind: str, metadata: Dict[str, Any],
+                     payload: bytes) -> Dict[str, Any]:
+        sequence = self._meta_int(metadata, "sequence", 0)
+        generation = self._meta_int(metadata, "composite_generation", 0)
+        base = self._meta_int(metadata, "base_sequence", 0)
+        composite_sequence = self._meta_int(
+            metadata, "composite_sequence", 0)
+        capture_ns = self._meta_int(
+            metadata, "captured_monotonic_ns", 0)
+        origin_x = self._meta_int(metadata, "origin_x", 0)
+        origin_y = self._meta_int(metadata, "origin_y", 0)
+        source_width = self._meta_int(metadata, "source_width", 0)
+        source_height = self._meta_int(metadata, "source_height", 0)
+        if sequence <= 0 or generation <= 0 or base <= 0 \
+                or composite_sequence <= 0 or capture_ns < 0:
+            raise ValueError("composite identity metadata is invalid")
+        _validate_origin(origin_x, origin_y)
+        _validate_frame(source_width, source_height)
+        if kind == "full":
+            width = self._meta_int(metadata, "width", 0)
+            height = self._meta_int(metadata, "height", 0)
+            if width != source_width or height != source_height:
+                raise ValueError("full frame is not native resolution")
+            if base != sequence:
+                raise ValueError("full frame base sequence mismatch")
+            if self.published_sequence and (
+                    sequence <= self.published_sequence
+                    or generation < self.generation
+                    or (capture_ns and self.published_capture_monotonic_ns
+                        and capture_ns
+                        < self.published_capture_monotonic_ns)):
                 self.rejected_stale += 1
-                return {"status": "stale", "reason": "batch already published"}
-            if count <= 0 or index < 0 or index >= count:
-                return self._invalidate("tile index or count invalid")
-            batch = self.pending.setdefault(composite_sequence, {
-                "count": count, "tiles": {},
-                "metadata": dict(metadata)})
-            if batch["count"] != count:
-                return self._invalidate("tile count changed inside one batch")
-            existing = batch["tiles"].get(index)
-            if existing is not None and existing[1] != payload:
+                return {"status": "stale",
+                        "reason": "full frame is older than published sight"}
+            try:
+                image = self._decode(payload, width, height)
+            except Exception as exc:
+                return self._invalidate(
+                    "full frame decode failed: %s" % exc)
+            self.image = image
+            self.generation = generation
+            self.base_sequence = base
+            self.origin_x = origin_x
+            self.origin_y = origin_y
+            self.published_sequence = sequence
+            self.published_composite_sequence = composite_sequence
+            if capture_ns:
+                self.published_capture_monotonic_ns = capture_ns
+            self.pending.clear()
+            self.pending_bytes = 0
+            self.valid = True
+            self.needs_resync = False
+            self.resync_reason = ""
+            self.published_count += 1
+            self.last_metadata = dict(metadata)
+            self.published_monotonic_ns = time.monotonic_ns()
+            return {"status": "published", "kind": "full",
+                    "sequence": self.published_sequence,
+                    "composite_sequence": self.published_composite_sequence}
+        # Tile batch member.
+        index = self._meta_int(metadata, "tile_index", -1)
+        count = self._meta_int(metadata, "tile_count", 0)
+        if not self.valid or self.image is None:
+            return self._invalidate("tile batch without a valid base frame")
+        if generation != self.generation or base != self.base_sequence:
+            return self._invalidate(
+                "tile generation or base does not match composite")
+        if origin_x != self.origin_x or origin_y != self.origin_y:
+            return self._invalidate("tile origin does not match base frame")
+        if source_width != self.image.width \
+                or source_height != self.image.height:
+            return self._invalidate("tile source geometry mismatch")
+        if composite_sequence <= self.published_composite_sequence \
+                or sequence <= self.published_sequence:
+            self.rejected_stale += 1
+            return {"status": "stale", "reason": "batch already published"}
+        if capture_ns and self.published_capture_monotonic_ns \
+                and capture_ns < self.published_capture_monotonic_ns:
+            self.rejected_stale += 1
+            return {"status": "stale",
+                    "reason": "tile capture time moved backward"}
+        if count <= 0 or count > MAX_PENDING_TILES \
+                or index < 0 or index >= count:
+            return self._invalidate("tile index or count invalid")
+        if composite_sequence > self.published_composite_sequence \
+                + self.max_pending_batches + 1:
+            return self._invalidate(
+                "tile batch is beyond the bounded pending window")
+        crop = metadata.get("crop")
+        if not isinstance(crop, dict):
+            return self._invalidate("tile crop is missing")
+        crop_left = self._meta_int(crop, "left")
+        crop_top = self._meta_int(crop, "top")
+        crop_width = self._meta_int(crop, "width")
+        crop_height = self._meta_int(crop, "height")
+        crop_right = self._meta_int(crop, "right", crop_left + crop_width)
+        crop_bottom = self._meta_int(
+            crop, "bottom", crop_top + crop_height)
+        _validate_frame(crop_width, crop_height)
+        if crop_right != crop_left + crop_width \
+                or crop_bottom != crop_top + crop_height:
+            return self._invalidate("tile crop edges disagree with its size")
+        paste_left = crop_left - self.origin_x
+        paste_top = crop_top - self.origin_y
+        if paste_left < 0 or paste_top < 0 \
+                or paste_left + crop_width > self.image.width \
+                or paste_top + crop_height > self.image.height:
+            return self._invalidate("tile paste is outside the base frame")
+        width = self._meta_int(metadata, "width", crop_width)
+        height = self._meta_int(metadata, "height", crop_height)
+        if width != crop_width or height != crop_height:
+            return self._invalidate("tile size metadata mismatch")
+        if not isinstance(payload, (bytes, bytearray, memoryview)) \
+                or not payload or len(payload) > MAX_ENCODED_BYTES:
+            return self._invalidate("tile payload size is invalid")
+        batch = self.pending.get(composite_sequence)
+        if batch is None:
+            if len(self.pending) >= self.max_pending_batches:
+                return self._invalidate(
+                    "pending tile batches exceed the bound")
+            batch = {"count": count, "tiles": {}, "bytes": 0,
+                     "sequence": sequence, "capture_ns": capture_ns,
+                     "metadata": dict(metadata)}
+            self.pending[composite_sequence] = batch
+        if batch["count"] != count or batch["sequence"] != sequence \
+                or batch["capture_ns"] != capture_ns:
+            return self._invalidate("tile batch identity changed")
+        existing = batch["tiles"].get(index)
+        if existing is not None:
+            if existing[1] != bytes(payload):
                 return self._invalidate("conflicting duplicate tile")
-            batch["tiles"][index] = (dict(metadata), payload)
             return self._publish_ready()
+        if self.pending_bytes + len(payload) > self.max_pending_bytes:
+            return self._invalidate("pending tile bytes exceed the bound")
+        batch["tiles"][index] = (dict(metadata), bytes(payload))
+        batch["bytes"] += len(payload)
+        self.pending_bytes += len(payload)
+        return self._publish_ready()
 
     def _publish_ready(self) -> Dict[str, Any]:
         published = []
         while True:
             next_sequence = self.published_composite_sequence + 1
             batch = self.pending.get(next_sequence)
-            if batch is None:
+            if batch is None or len(batch["tiles"]) < batch["count"]:
                 break
-            if len(batch["tiles"]) < batch["count"]:
-                break
+            if batch["capture_ns"] and self.published_capture_monotonic_ns \
+                    and batch["capture_ns"] \
+                    < self.published_capture_monotonic_ns:
+                return self._invalidate(
+                    "tile capture time moved backward")
             image = self.image.copy()
             try:
                 for index in range(batch["count"]):
                     metadata, payload = batch["tiles"][index]
-                    tile_image = self._decode(payload)
-                    crop = metadata.get("crop") or {}
-                    left = int(crop.get("left", 0))
-                    top = int(crop.get("top", 0))
-                    if (tile_image.width != int(crop.get("width", tile_image.width))
-                            or tile_image.height != int(crop.get("height", tile_image.height))):
-                        return self._invalidate("tile geometry mismatch")
-                    image.paste(tile_image, (left, top))
+                    crop = metadata["crop"]
+                    tile_image = self._decode(
+                        payload, int(crop["width"]), int(crop["height"]))
+                    paste_left = int(crop["left"]) - self.origin_x
+                    paste_top = int(crop["top"]) - self.origin_y
+                    if paste_left < 0 or paste_top < 0 \
+                            or paste_left + tile_image.width > image.width \
+                            or paste_top + tile_image.height > image.height:
+                        return self._invalidate(
+                            "tile paste is outside the base frame")
+                    image.paste(tile_image, (paste_left, paste_top))
             except Exception as exc:
                 return self._invalidate("tile decode failed: %s" % exc)
             del self.pending[next_sequence]
+            self.pending_bytes -= batch["bytes"]
             self.image = image
             self.published_composite_sequence = next_sequence
-            self.published_sequence = int(batch["metadata"].get("sequence", 0))
+            self.published_sequence = batch["sequence"]
+            if batch["capture_ns"]:
+                self.published_capture_monotonic_ns = batch["capture_ns"]
             self.last_metadata = dict(batch["metadata"])
             self.published_count += 1
             self.published_monotonic_ns = time.monotonic_ns()
@@ -1296,10 +1856,9 @@ class CompositeAssembler:
             return {"status": "published", "kind": "tile",
                     "composite_sequence": self.published_composite_sequence,
                     "published_batches": published}
-        waiting = sorted(self.pending)
         return {"status": "pending",
                 "reason": "waiting for complete batch in sequence order",
-                "pending_composite_sequences": waiting,
+                "pending_composite_sequences": sorted(self.pending),
                 "expected_composite_sequence":
                     self.published_composite_sequence + 1}
 
@@ -1311,13 +1870,20 @@ class CompositeAssembler:
                 "resync_reason": self.resync_reason,
                 "generation": self.generation,
                 "base_sequence": self.base_sequence,
+                "origin_x": self.origin_x,
+                "origin_y": self.origin_y,
                 "published_sequence": self.published_sequence,
                 "published_composite_sequence":
                     self.published_composite_sequence,
+                "published_capture_monotonic_ns":
+                    self.published_capture_monotonic_ns,
                 "published_count": self.published_count,
                 "rejected_stale": self.rejected_stale,
                 "invalid_count": self.invalid_count,
                 "pending_batches": sorted(self.pending),
+                "pending_bytes": self.pending_bytes,
+                "max_pending_batches": self.max_pending_batches,
+                "max_pending_bytes": self.max_pending_bytes,
                 "width": self.image.width if self.image else 0,
                 "height": self.image.height if self.image else 0,
             }
