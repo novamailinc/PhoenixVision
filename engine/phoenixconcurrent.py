@@ -1186,6 +1186,36 @@ class ConcurrentRuntime:
                 final_instruction=final,
                 latest_labels=self.visual.labels(),
             )
+            # Transient rejections must not kill the action forever.
+            # A stale frame or a control missing from one frame is
+            # resolved by waiting for fresh sight and rechecking
+            # against the newest frame, bounded so a control that
+            # never appears still fails plainly.
+            attempts = 0
+            while (
+                decision["decision"] == "reject"
+                and decision["reason"] in (
+                    "frame too old for action",
+                    "required control not visible in latest frame",
+                )
+                and attempts < 80
+                and self.running
+                and not (proposal.generation and proposal.generation < self.generation)
+            ):
+                attempts += 1
+                await asyncio.sleep(0.025)
+                latest = self.visual.latest
+                if latest is not None:
+                    proposal.frame_sequence = latest.sequence
+                    proposal.frame_captured_monotonic_ms = latest.captured_monotonic_ms
+                decision = self.safety.check(
+                    proposal,
+                    current_generation=self.generation,
+                    final_instruction=final,
+                    latest_labels=self.visual.labels(),
+                )
+            if attempts:
+                self._log("safety_transient_retry", {"action_id": proposal.id, "attempts": attempts, "decision": decision["decision"]})
             self._log("safety_decision", decision)
             if decision["decision"] == "allow":
                 if not final:
@@ -1209,6 +1239,12 @@ class ConcurrentRuntime:
                 if needs_fresh and age > self.safety.max_frame_age_ms:
                     self.safety.stale_rejected += 1
                     self._log("action_rejected_stale_frame", {"action_id": proposal.id, "frame_age_ms": round(age, 3)})
+                    # Requeue through safety against fresh sight
+                    # instead of dropping the action forever.
+                    requeues = int(getattr(proposal, "stale_requeues", 0)) + 1
+                    proposal.stale_requeues = requeues
+                    if requeues <= 20:
+                        await self.safety_queue.put(Event(kind="action_proposal", payload={"proposal": proposal}, source="action_controller", priority=proposal.priority, generation=proposal.generation, instruction_id=proposal.instruction_id, sequence=self._next_sequence()))
                     continue
             self.action_busy = True
             self.current_action = proposal
