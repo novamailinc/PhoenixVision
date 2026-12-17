@@ -269,7 +269,7 @@ def check_fake_microphone(console, mode, screenshot=""):
     with wave.open(wav_path, "wb") as wav:
         wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(48000)
         frames = []
-        for index in range(48000 * 6):
+        for index in range(48000 * 30):
             envelope = 0.25 + 0.75 * abs(math.sin(index / 9000))
             frames.append(int(16000 * envelope * math.sin(
                 2 * math.pi * 220 * index / 48000)))
@@ -305,6 +305,11 @@ def check_fake_microphone(console, mode, screenshot=""):
                 "'#micDevice option')).map(o => o.textContent)")
             print("fake microphone hook startBrowserMic=%s "
                   "device options=%s" % (hook, options))
+            page.wait_for_function(
+                "() => Array.from(document.querySelectorAll("
+                "'#micWaveform .waveBar')).filter("
+                "b => parseFloat(b.style.height || '4') > 18).length >= 24",
+                timeout=15000)
             require(len(options) >= 1,
                     "microphone device selector has no options")
             chunks, browser_state = wait_for_browser_chunks(
@@ -325,11 +330,6 @@ def check_fake_microphone(console, mode, screenshot=""):
             level = page.evaluate(
                 "() => { const el = document.getElementById('micLevel');"
                 " return el ? el.style.width : ''; }")
-            page.wait_for_function(
-                "() => Array.from(document.querySelectorAll("
-                "'#micWaveform .waveBar')).filter("
-                "b => parseFloat(b.style.height || '4') > 18).length >= 24",
-                timeout=15000)
             page.wait_for_function(
                 "() => document.getElementById('voiceState')"
                 ".textContent.includes('LISTENING')",
