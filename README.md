@@ -2,6 +2,10 @@ Phoenix Vision
 
 Phoenix Vision is Windows computer use software built from the OpenAI computer use repository structure, stripped of the parts that cause lag and weak accuracy, then advanced with Phoenix as the agent and model.
 
+## Version 5.0.2 voice permission alignment
+
+Browser microphone permission already allowed by Zenas is now the primary voice path. Console getUserMedia enumerates devices, exact device selection, live level and waveform bars, 16 kHz PCM to engine and relay, sounddevice fallback only. Windows cursor HCURSOR defect fixed with pointer safe handle types. Frame consumers share a 50 millisecond cache and preview plus relay rates are lowered for latency. Detail in [RELEASE_NOTES_5_0_2.md](RELEASE_NOTES_5_0_2.md).
+
 ## Version 5.0.1 PC defect fixes
 
 Live PC logs exposed three wiring defects, all fixed. The relay agent polled an audio route the engine never implemented, returning repeated 404 with relay audio count 0. The engine now serves that route, starts real microphone capture, and streams real PCM chunks to the relay, with missing microphone returning an exact unavailable reason and backoff instead of log spam. The live desktop preview required an armed session, so it stayed dark blank while disarmed. Preview observation now renders while disarmed, control stays armed gated. Routine successful polls no longer flood the console log. Detail in [RELEASE_NOTES_5_0_1.md](RELEASE_NOTES_5_0_1.md).

@@ -1,4 +1,7 @@
+import base64
 import json
+import math
+import struct
 import sys
 import tempfile
 import threading
@@ -296,6 +299,61 @@ class PhoenixVisionTests(unittest.TestCase):
         self.assertFalse(payload["available"])
         self.assertEqual(payload["tokens"], [])
         self.assertIn("no microphone", payload["error"])
+
+    def test_browser_microphone_ingest_speech_energy_and_relay(self):
+        self.state.settings["observation_enabled"] = True
+        samples = [int(12000 * math.sin(i / 8)) for i in range(1600)]
+        pcm = struct.pack("<%dh" % len(samples), *samples)
+        result = self.client.json("POST", "/microphone/browser", {
+            "pcm_base64": base64.b64encode(pcm).decode("ascii"),
+            "sample_rate": 16000, "channels": 1,
+            "permission": "granted", "device_id": "exact-device",
+            "device_label": "Exact USB Microphone",
+            "track_label": "Exact USB Microphone",
+        })
+        self.assertTrue(result["speech"])
+        self.assertGreater(result["rms"], 0.015)
+        self.assertEqual(result["microphone"]["source"], "browser")
+        self.assertEqual(result["microphone"]["device_label"],
+                         "Exact USB Microphone")
+        payload = self.client.json(
+            "GET", "/audio_tokens?seconds=1&require_wake=0")
+        self.assertTrue(payload["available"])
+        self.assertEqual(payload["source"], "browser")
+        self.assertEqual(payload["count"], 1)
+        self.assertTrue(payload["tokens"][0]["pcm_base64"])
+        self.assertIsNone(self.state.microphone_capture)
+
+    def test_browser_microphone_state_devices_and_silence(self):
+        self.state.settings["observation_enabled"] = True
+        state = self.client.json("POST", "/microphone/browser_state", {
+            "permission": "granted", "device_id": "mic-2",
+            "device_label": "Second Microphone", "running": True,
+            "devices": [{"device_id": "mic-2",
+                         "label": "Second Microphone",
+                         "kind": "audioinput"}],
+        })
+        self.assertEqual(state["browser_microphone"]["permission"], "granted")
+        self.assertEqual(state["browser_microphone"]["devices"][0]["label"],
+                         "Second Microphone")
+        result = self.client.json("POST", "/microphone/browser", {
+            "pcm_base64": base64.b64encode(b"\x00\x00" * 1600).decode(),
+            "sample_rate": 16000, "channels": 1,
+            "permission": "granted", "device_id": "mic-2",
+            "device_label": "Second Microphone",
+        })
+        self.assertFalse(result["speech"])
+        self.assertEqual(result["browser_microphone"]["silence_chunks"], 1)
+
+    def test_frame_cache_aligns_consumers(self):
+        first_image, first = self.state.frame(
+            max_width=640, image_format="jpeg", quality=62)
+        second_image, second = self.state.frame(
+            max_width=640, image_format="jpeg", quality=62)
+        self.assertEqual(first_image, second_image)
+        self.assertFalse(first["cache_hit"])
+        self.assertTrue(second["cache_hit"])
+        self.assertLessEqual(second["cache_age_ms"], 50)
 
     def test_preview_stream_renders_while_disarmed(self):
         self.state.settings["observation_enabled"] = True

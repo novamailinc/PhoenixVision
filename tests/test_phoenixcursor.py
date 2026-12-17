@@ -1,7 +1,9 @@
+import ctypes
 import math
 import os
 import sys
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -301,6 +303,99 @@ class OverlayTests(unittest.TestCase):
         finally:
             overlay.stop()
             overlay.stop()
+
+
+class WindowsTypeTests(unittest.TestCase):
+    HANDLE_NAMES = ("HCURSOR", "HICON", "HBRUSH", "HINSTANCE", "HWND",
+                    "HDC", "HBITMAP", "HGDIOBJ", "HMENU", "HANDLE")
+
+    def test_missing_wintypes_handle_names_fall_back_to_void_pointer(self):
+        # ctypes.wintypes has no HCURSOR on some Python builds, which
+        # stopped the overlay before it could register its class. An
+        # empty namespace simulates every name being absent.
+        t = cur._windows_types(ctypes, types.SimpleNamespace())
+        for name in self.HANDLE_NAMES:
+            self.assertIs(getattr(t, name), ctypes.c_void_p, name)
+        fields = dict(t.WNDCLASSW._fields_)
+        for field in ("hInstance", "hIcon", "hCursor", "hbrBackground"):
+            self.assertIs(fields[field], ctypes.c_void_p, field)
+        wc = t.WNDCLASSW()
+        big = (1 << (ctypes.sizeof(ctypes.c_void_p) * 8 - 2)) + 0x1234
+        wc.hInstance = big
+        wc.hIcon = big
+        wc.hCursor = big
+        wc.hbrBackground = big
+        self.assertEqual(wc.hInstance, big)
+        self.assertEqual(wc.hIcon, big)
+        self.assertEqual(wc.hCursor, big)
+        self.assertEqual(wc.hbrBackground, big)
+        if ctypes.sizeof(ctypes.c_void_p) == 8:
+            self.assertEqual(ctypes.sizeof(t.WNDCLASSW), 72)
+            self.assertEqual(t.WNDCLASSW.hCursor.offset, 40)
+        self.assertEqual(ctypes.sizeof(t.BITMAPINFOHEADER), 40)
+        self.assertEqual(ctypes.sizeof(t.POINT), 8)
+        self.assertEqual(ctypes.sizeof(t.SIZE), 8)
+
+    def test_present_wintypes_handle_names_are_kept(self):
+        class FakeCursor(ctypes.c_void_p):
+            pass
+
+        fake = types.SimpleNamespace(HCURSOR=FakeCursor)
+        t = cur._windows_types(ctypes, fake)
+        self.assertIs(t.HCURSOR, FakeCursor)
+        self.assertIs(dict(t.WNDCLASSW._fields_)["hCursor"], FakeCursor)
+        self.assertIs(t.HICON, ctypes.c_void_p)
+
+    def test_real_wintypes_resolves_every_handle(self):
+        from ctypes import wintypes
+        t = cur._windows_types(ctypes, wintypes)
+        for name in self.HANDLE_NAMES:
+            self.assertEqual(ctypes.sizeof(getattr(t, name)),
+                             ctypes.sizeof(ctypes.c_void_p), name)
+        wc = t.WNDCLASSW()
+        wc.hCursor = 0x1234
+        self.assertEqual(wc.hCursor, 0x1234)
+
+    def test_windows_api_signatures_are_pointer_safe(self):
+        t = cur._windows_types(ctypes, types.SimpleNamespace())
+
+        def fake_dll(names):
+            return types.SimpleNamespace(
+                **{name: types.SimpleNamespace() for name in names})
+
+        user32 = fake_dll(("RegisterClassW", "DefWindowProcW",
+                           "CreateWindowExW", "GetDC", "ReleaseDC",
+                           "UpdateLayeredWindow", "ShowWindow",
+                           "DestroyWindow"))
+        gdi32 = fake_dll(("CreateCompatibleDC", "CreateDIBSection",
+                          "SelectObject", "DeleteObject", "DeleteDC"))
+        kernel32 = fake_dll(("GetModuleHandleW",))
+        cur._bind_windows_api(user32, gdi32, kernel32, ctypes, t)
+        self.assertIs(kernel32.GetModuleHandleW.restype, t.HINSTANCE)
+        self.assertIs(user32.CreateWindowExW.restype, t.HWND)
+        self.assertIs(user32.CreateWindowExW.argtypes[8], t.HWND)
+        self.assertIs(user32.CreateWindowExW.argtypes[9], t.HMENU)
+        self.assertIs(user32.CreateWindowExW.argtypes[10], t.HINSTANCE)
+        self.assertIs(user32.CreateWindowExW.argtypes[11], ctypes.c_void_p)
+        self.assertIs(user32.RegisterClassW.argtypes[0]._type_, t.WNDCLASSW)
+        self.assertIs(user32.DefWindowProcW.restype, t.LRESULT)
+        self.assertIs(user32.GetDC.restype, t.HDC)
+        self.assertIs(user32.UpdateLayeredWindow.argtypes[2]._type_, t.POINT)
+        self.assertIs(user32.UpdateLayeredWindow.argtypes[3]._type_, t.SIZE)
+        self.assertIs(user32.UpdateLayeredWindow.argtypes[7]._type_,
+                      t.BLENDFUNCTION)
+        self.assertIs(gdi32.CreateCompatibleDC.restype, t.HDC)
+        self.assertIs(gdi32.CreateDIBSection.restype, t.HBITMAP)
+        self.assertIs(gdi32.CreateDIBSection.argtypes[1]._type_,
+                      t.BITMAPINFOHEADER)
+        self.assertIs(gdi32.CreateDIBSection.argtypes[3]._type_,
+                      ctypes.c_void_p)
+        self.assertIs(gdi32.SelectObject.restype, t.HGDIOBJ)
+        self.assertIs(gdi32.SelectObject.argtypes[1], t.HGDIOBJ)
+        for dll in (user32, gdi32, kernel32):
+            for fn in vars(dll).values():
+                self.assertTrue(fn.argtypes)
+                self.assertIsNotNone(fn.restype)
 
 
 class ControllerWiringTests(unittest.TestCase):

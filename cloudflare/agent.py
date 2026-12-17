@@ -229,7 +229,7 @@ def response_payload(request_id, status, body, content_type):
 
 async def frame_loop(sender, engine_base, engine_headers, sequence):
     attempt = 0
-    url = engine_base + "/frame?format=jpeg&quality=72&max_width=1280"
+    url = engine_base + "/frame?format=jpeg&quality=64&max_width=1024"
     while True:
         captured_at_ms = int(time.time() * 1000)
         try:
@@ -250,7 +250,8 @@ async def frame_loop(sender, engine_base, engine_headers, sequence):
                 "sequence": next(sequence),
             }
         )
-        await asyncio.sleep(0.05)
+        elapsed = time.time() - captured_at_ms / 1000
+        await asyncio.sleep(max(0.02, 0.083 - elapsed))
 
 
 async def audio_loop(sender, engine_base, engine_headers, sequence):
@@ -279,6 +280,8 @@ async def audio_loop(sender, engine_base, engine_headers, sequence):
                     "count": len(tokens),
                     "transport": payload.get("transport", "pcm_stream"),
                     "microphone": payload.get("microphone"),
+                    "browser_microphone": payload.get("browser_microphone"),
+                    "source": payload.get("source"),
                     "acoustic_features_are_speech_tokens": False,
                     "captured_at_ms": captured_at_ms,
                     "sequence": next(sequence),

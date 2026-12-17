@@ -59,7 +59,7 @@ except Exception:  # pragma: no cover
     DirectTransportServer = None  # type: ignore
 
 
-VERSION = "5.0.1"
+VERSION = "5.0.2"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -1768,10 +1768,17 @@ class BridgeState:
             "require_wake": False,
             "observation_enabled": False,
             "max_frame_age_ms": 200,
+            "microphone_source": "browser",
+            "microphone_device_id": "",
+            "microphone_device_label": "",
         }
     )
     latest_frame_png: bytes = b""
     latest_frame_metadata: Dict[str, Any] = field(default_factory=dict)
+    frame_cache_key: Any = None
+    frame_cache_image: bytes = b""
+    frame_cache_metadata: Dict[str, Any] = field(default_factory=dict)
+    frame_cache_monotonic: float = 0.0
     frame_pump_running: bool = False
     frame_pump_thread: Optional[threading.Thread] = None
     element_cache: Dict[str, Dict[str, Any]] = field(default_factory=dict)
@@ -1792,6 +1799,15 @@ class BridgeState:
     browser_controller: Any = None
     microphone_capture: Any = None
     microphone_error: str = ""
+    browser_microphone: Dict[str, Any] = field(default_factory=lambda: {
+        "running": False, "source": "browser", "permission": "unknown",
+        "device_id": "", "device_label": "", "track_label": "",
+        "devices": [], "sample_rate": 16000, "channels": 1,
+        "chunks_received": 0, "bytes_received": 0,
+        "last_seen_epoch": 0.0, "last_speech_epoch": 0.0,
+        "rms": 0.0, "peak": 0.0, "speech_chunks": 0,
+        "silence_chunks": 0, "error": "",
+    })
     audio_poll_lock: threading.Lock = field(default_factory=threading.Lock)
     concurrent_controller: Any = None
     published_controller: Any = None
@@ -1984,6 +2000,170 @@ class BridgeState:
             yield event
         self.audit("voice_stream", {"seconds": seconds, "require_wake": require_wake})
 
+
+    def _observation_allowed(self) -> bool:
+        return bool(self.settings.get("observation_enabled")) or bool(
+            self.refresh_armed()
+            and self.armed_scope in ("view", "voice", "control", "full"))
+
+    def _browser_microphone_snapshot(self) -> Dict[str, Any]:
+        with self.lock:
+            state = dict(self.browser_microphone)
+            state["devices"] = list(state.get("devices") or [])
+        last_seen = float(state.get("last_seen_epoch") or 0)
+        age = max(0.0, time.time() - last_seen) if last_seen else None
+        state["age_seconds"] = round(age, 3) if age is not None else None
+        state["fresh"] = bool(state.get("running") and age is not None and age <= 5)
+        state["speech_fresh"] = bool(
+            state.get("last_speech_epoch")
+            and time.time() - float(state["last_speech_epoch"]) <= 5)
+        return state
+
+    def _microphone_combined_state(self) -> Dict[str, Any]:
+        browser = self._browser_microphone_snapshot()
+        capture = self.microphone_capture
+        sounddevice = capture.state() if capture else {"running": False}
+        preferred = str(self.settings.get("microphone_source", "browser"))
+        if browser["fresh"]:
+            active = "browser"
+        elif sounddevice.get("running"):
+            active = "sounddevice"
+        else:
+            active = "none"
+        return {
+            "running": active != "none",
+            "source": active,
+            "preferred_source": preferred,
+            "fallback_source": "sounddevice",
+            "browser": browser,
+            "sounddevice": sounddevice,
+            "device_label": (
+                browser.get("device_label") or browser.get("track_label")
+                if active == "browser" else
+                sounddevice.get("resolved_device_name", "")),
+            "permission": browser.get("permission", "unknown"),
+            "rms": browser.get("rms", 0.0) if active == "browser" else None,
+            "peak": browser.get("peak", 0.0) if active == "browser" else None,
+            "error": self.microphone_error,
+        }
+
+    def browser_microphone_state(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("browser microphone state must be an object")
+        devices = payload.get("devices") or []
+        clean_devices = []
+        if isinstance(devices, list):
+            for item in devices[:100]:
+                if not isinstance(item, dict):
+                    continue
+                clean_devices.append({
+                    "device_id": str(item.get("device_id", ""))[:512],
+                    "label": str(item.get("label", ""))[:300],
+                    "kind": str(item.get("kind", "audioinput"))[:40],
+                })
+        permission = str(payload.get("permission", "unknown")).lower()
+        if permission not in ("granted", "denied", "prompt", "unknown"):
+            permission = "unknown"
+        with self.lock:
+            state = self.browser_microphone
+            state["permission"] = permission
+            state["devices"] = clean_devices
+            state["device_id"] = str(payload.get("device_id", state.get("device_id", "")))[:512]
+            state["device_label"] = str(payload.get("device_label", state.get("device_label", "")))[:300]
+            state["track_label"] = str(payload.get("track_label", state.get("track_label", "")))[:300]
+            state["error"] = str(payload.get("error", ""))[:500]
+            if payload.get("running") is False:
+                state["running"] = False
+            if state["device_id"]:
+                self.settings["microphone_device_id"] = state["device_id"]
+            if state["device_label"]:
+                self.settings["microphone_device_label"] = state["device_label"]
+        return {"ok": True, "microphone": self._microphone_combined_state(),
+                "browser_microphone": self._browser_microphone_snapshot()}
+
+    def browser_microphone_ingest(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Ingest PCM captured by the local console browser.
+
+        Zenas already granted microphone permission in that browser.
+        The console uses getUserMedia with the exact selected device,
+        downsamples to 16 kHz mono PCM, and posts bounded chunks here.
+        Those chunks enter the same StreamedAudioEngine buffer that
+        the relay drains, so browser voice and relay voice are one
+        aligned path. Sounddevice remains fallback only.
+        """
+        if self.audio_engine is None:
+            raise RuntimeError("audio stream engine unavailable")
+        if not self._observation_allowed():
+            raise PermissionError("observation is not enabled")
+        if self.settings.get("voice_muted"):
+            raise PermissionError("microphone listening is muted")
+        if not isinstance(payload, dict):
+            raise ValueError("browser microphone payload must be an object")
+        encoded = str(payload.get("pcm_base64", ""))
+        if not encoded or len(encoded) > 700000:
+            raise ValueError("browser PCM chunk size is invalid")
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except Exception as exc:
+            raise ValueError("browser PCM chunk is not valid base64") from exc
+        if not raw or len(raw) > 262144 or len(raw) % 2:
+            raise ValueError("browser PCM chunk size is invalid")
+        sample_rate = int(payload.get("sample_rate", 16000))
+        channels = int(payload.get("channels", 1))
+        if sample_rate < 8000 or sample_rate > 48000:
+            raise ValueError("browser sample rate is invalid")
+        if channels not in (1, 2):
+            raise ValueError("browser channels must be 1 or 2")
+        if len(raw) % (2 * channels):
+            raise ValueError("browser PCM frame alignment is invalid")
+        samples = struct.unpack("<%dh" % (len(raw) // 2), raw)
+        rms = math.sqrt(sum(v * v for v in samples) / len(samples)) / 32768
+        peak = max(abs(v) for v in samples) / 32768
+        speech = rms >= 0.015 or peak >= 0.08
+        now = time.time()
+        # Browser capture wins. Stop sounddevice so digital silence
+        # from a wrong native device can never mix with real voice.
+        capture = self.microphone_capture
+        if capture is not None and getattr(capture, "running", False):
+            try:
+                capture.stop()
+            except Exception:
+                pass
+        self.audio_engine.set_host_capabilities({"accepts_pcm": True})
+        events = self.audio_engine.feed_pcm(
+            raw, sample_rate=sample_rate, channels=channels,
+            capture_epoch=now)
+        with self.lock:
+            state = self.browser_microphone
+            state.update({
+                "running": True, "source": "browser",
+                "permission": str(payload.get("permission", "granted"))[:20],
+                "device_id": str(payload.get("device_id", state.get("device_id", "")))[:512],
+                "device_label": str(payload.get("device_label", state.get("device_label", "")))[:300],
+                "track_label": str(payload.get("track_label", state.get("track_label", "")))[:300],
+                "sample_rate": sample_rate, "channels": channels,
+                "last_seen_epoch": now, "rms": round(rms, 6),
+                "peak": round(peak, 6), "error": "",
+            })
+            state["chunks_received"] = int(state.get("chunks_received", 0)) + 1
+            state["bytes_received"] = int(state.get("bytes_received", 0)) + len(raw)
+            if speech:
+                state["speech_chunks"] = int(state.get("speech_chunks", 0)) + 1
+                state["last_speech_epoch"] = now
+            else:
+                state["silence_chunks"] = int(state.get("silence_chunks", 0)) + 1
+            if state["device_id"]:
+                self.settings["microphone_device_id"] = state["device_id"]
+            if state["device_label"]:
+                self.settings["microphone_device_label"] = state["device_label"]
+            self.microphone_error = ""
+        return {"ok": True, "accepted": True, "source": "browser",
+                "rms": round(rms, 6), "peak": round(peak, 6),
+                "speech": speech, "events": len(events),
+                "microphone": self._microphone_combined_state(),
+                "browser_microphone": self._browser_microphone_snapshot(),
+                "audio_stream": self.audio_engine.state()}
+
     def microphone_start(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         self.require_scope(("voice", "full"))
         if self.audio_engine is None or MicrophoneCapture is None:
@@ -2009,8 +2189,8 @@ class BridgeState:
         return {"ok": True, "microphone": self.microphone_capture.stop()}
 
     def microphone_state(self) -> Dict[str, Any]:
-        capture = self.microphone_capture.state() if self.microphone_capture else {"running": False}
-        return {"ok": True, "microphone": capture,
+        return {"ok": True, "microphone": self._microphone_combined_state(),
+                "browser_microphone": self._browser_microphone_snapshot(),
                 "audio_stream": self.audio_engine.state() if self.audio_engine else None}
 
     def audio_tokens(self, seconds: float = 2, require_wake: bool = False) -> Dict[str, Any]:
@@ -2047,8 +2227,14 @@ class BridgeState:
             self.audio_engine.require_wake = require_wake
             self.audio_engine.awake = not require_wake
             self.audio_engine.set_host_capabilities({"accepts_pcm": True})
+            browser = self._browser_microphone_snapshot()
             capture = self.microphone_capture
-            if capture is None or not getattr(capture, "running", False):
+            if browser["fresh"]:
+                # Console browser capture is already feeding the
+                # buffer through getUserMedia. Do not start native
+                # sounddevice and mix in silence from another device.
+                pass
+            elif capture is None or not getattr(capture, "running", False):
                 try:
                     if capture is None:
                         capture = MicrophoneCapture(self.audio_engine)
@@ -2059,7 +2245,8 @@ class BridgeState:
                     self.microphone_error = str(exc)
                     return {"ok": True, "available": False, "tokens": [],
                             "count": 0, "error": self.microphone_error,
-                            "microphone": capture.state() if capture else {"running": False},
+                            "microphone": self._microphone_combined_state(),
+                            "browser_microphone": browser,
                             "transport": "pcm_stream",
                             "acoustic_features_are_speech_tokens": False}
             deadline = time.time() + min(float(seconds), 2.0)
@@ -2071,7 +2258,9 @@ class BridgeState:
                       for chunk in chunks]
             return {"ok": True, "available": True, "tokens": tokens,
                     "count": len(tokens),
-                    "microphone": capture.state(),
+                    "microphone": self._microphone_combined_state(),
+                    "browser_microphone": self._browser_microphone_snapshot(),
+                    "source": self._microphone_combined_state()["source"],
                     "audio_stream": self.audio_engine.state(),
                     "transport": "pcm_stream",
                     "acoustic_features_are_speech_tokens": False}
@@ -2150,6 +2339,9 @@ class BridgeState:
                 "require_wake",
                 "observation_enabled",
                 "max_frame_age_ms",
+                "microphone_source",
+                "microphone_device_id",
+                "microphone_device_label",
             ):
                 if key in payload:
                     merged[key] = payload[key]
@@ -2200,6 +2392,16 @@ class BridgeState:
             if max_frame_age < 100 or max_frame_age > 5000:
                 raise ValueError("max frame age must be from 100 to 5000 milliseconds")
             merged["max_frame_age_ms"] = max_frame_age
+            microphone_source = str(
+                merged.get("microphone_source", "browser")).lower()
+            if microphone_source not in ("browser", "sounddevice", "auto"):
+                raise ValueError(
+                    "microphone source must be browser, sounddevice, or auto")
+            merged["microphone_source"] = microphone_source
+            merged["microphone_device_id"] = str(
+                merged.get("microphone_device_id", ""))[:512]
+            merged["microphone_device_label"] = str(
+                merged.get("microphone_device_label", ""))[:300]
             if self.audio_engine is not None:
                 self.audio_engine.planner.set_mode(audio_mode)
                 self.audio_engine.require_wake = merged["require_wake"]
@@ -2439,7 +2641,8 @@ class BridgeState:
             "stream_stats": dict(self.stream_stats),
             "visual_stream": self.visual_engine.state() if self.visual_engine else None,
             "audio_stream": self.audio_engine.state() if self.audio_engine else None,
-            "microphone": self.microphone_capture.state() if self.microphone_capture else {"running": False},
+            "microphone": self._microphone_combined_state(),
+            "browser_microphone": self._browser_microphone_snapshot(),
             "microphone_error": self.microphone_error,
             "cursor_overlay": (
                 self.cursor_overlay.status()
@@ -3114,6 +3317,19 @@ class BridgeState:
         image_format: str = "png",
         quality: int = 72,
     ) -> Tuple[bytes, Dict[str, Any]]:
+        cache_key = (int(max_width), image_format.lower().strip(),
+                     int(quality), json.dumps(crop, sort_keys=True) if crop else "")
+        with self.lock:
+            cache_age_ms = (time.monotonic() - self.frame_cache_monotonic) * 1000
+            if (self.frame_cache_key == cache_key and self.frame_cache_image
+                    and cache_age_ms <= 50):
+                metadata = dict(self.frame_cache_metadata)
+                metadata["cache_hit"] = True
+                metadata["cache_age_ms"] = round(cache_age_ms, 2)
+                metadata["age_ms"] = round(
+                    (time.time() - float(metadata["captured_at_epoch"])) * 1000, 2)
+                self.stream_stats["last_frame_age_ms"] = metadata["age_ms"]
+                return self.frame_cache_image, metadata
         capture_started = time.time()
         info, raw_rgba = self.backend.screenshot_rgba()
         capture_ms = round((time.time() - capture_started) * 1000, 2)
@@ -3213,7 +3429,13 @@ class BridgeState:
             "encode_ms": encode_ms,
             "captured_at_epoch": capture_started,
         }
+        metadata["cache_hit"] = False
+        metadata["cache_age_ms"] = 0
         with self.lock:
+            self.frame_cache_key = cache_key
+            self.frame_cache_image = png
+            self.frame_cache_metadata = dict(metadata)
+            self.frame_cache_monotonic = time.monotonic()
             self.latest_frame_png = png
             self.latest_frame_metadata = dict(metadata)
             self.stream_stats["last_capture_ms"] = capture_ms
@@ -4233,7 +4455,8 @@ class BridgeState:
 
 
 _QUIET_HTTP_PATHS = ("/frame", "/audio_tokens", "/state", "/stream",
-                     "/health", "/microphone_state")
+                     "/health", "/microphone_state", "/microphone/browser",
+                     "/microphone/browser_state")
 
 
 def http_log_suppressed(message: str) -> bool:
@@ -4700,6 +4923,10 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                     else:
                         msg = session.publish_screen(payload.get("observation", {}))
                     result = {"ok": True, "message": msg, "session": session.state()}
+                elif parsed.path == "/microphone/browser":
+                    result = state.browser_microphone_ingest(payload)
+                elif parsed.path == "/microphone/browser_state":
+                    result = state.browser_microphone_state(payload)
                 elif parsed.path == "/microphone/start":
                     result = state.microphone_start(payload)
                 elif parsed.path == "/microphone/stop":

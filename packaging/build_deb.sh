@@ -2,8 +2,17 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="$(python3 -c "import json;print(json.load(open('$ROOT/version.json'))['version'])")"
+ENGINE_VERSION="$(python3 -c "import re,pathlib;print(re.search(r'^VERSION = \"([^\"]+)\"',pathlib.Path('$ROOT/engine/phoenixvision.py').read_text(),re.M).group(1))")"
+if [ "$VERSION" != "$ENGINE_VERSION" ]; then
+  echo "Version mismatch: version.json is $VERSION but engine VERSION is $ENGINE_VERSION" >&2
+  exit 1
+fi
+if [ -n "${PHOENIX_EXPECTED_VERSION:-}" ] && [ "$VERSION" != "$PHOENIX_EXPECTED_VERSION" ]; then
+  echo "Version mismatch: expected $PHOENIX_EXPECTED_VERSION but source is $VERSION" >&2
+  exit 1
+fi
 OUT="${1:-$ROOT/dist}"
-STAGE="$(mktemp -d)"
+STAGE="$(mktemp -d "$ROOT/.deb-stage.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/usr/lib/phoenix-vision"
 mkdir -p "$APP" "$STAGE/DEBIAN" "$STAGE/usr/bin" \
@@ -83,6 +92,10 @@ echo "It starts disarmed. Pairing can be completed after launch."
 EOF
 chmod 755 "$STAGE/DEBIAN/postinst"
 chmod 755 "$STAGE" "$STAGE/DEBIAN"
+# Fresh release output only. A stale DEB from an older version in
+# the output folder must never ride along into an artifact or a
+# release beside the new one.
+rm -f "$OUT"/phoenix-vision_*_amd64.deb
 DEB="$OUT/phoenix-vision_${VERSION}_amd64.deb"
 dpkg-deb --build --root-owner-group "$STAGE" "$DEB"
 ls -lh "$DEB"

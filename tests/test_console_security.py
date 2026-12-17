@@ -92,6 +92,15 @@ class ConsoleSecurityTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(self.seen[0][1], "/arm")
 
+    def test_browser_microphone_route_allowed_with_csrf(self):
+        status, _ = self.request(
+            "/api/microphone/browser", b"{}",
+            {"Content-Type": "application/json",
+             "Origin": self.url,
+             "X-Phoenix-CSRF": "csrf-token"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.seen[0][1], "/microphone/browser")
+
     def test_unknown_route_refused(self):
         status, _ = self.request("/api/token.txt")
         self.assertEqual(status, 404)
@@ -101,6 +110,14 @@ class ConsoleSecurityTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"csrf-token", body)
         self.assertIn(b"DISARMED", body)
+        self.assertIn(b"getUserMedia", body)
+        self.assertIn(b"enumerateDevices", body)
+        self.assertIn(b"micDevice", body)
+        self.assertIn(b"micLevel", body)
+        self.assertIn(b"micWaveform", body)
+        self.assertIn(b"pushWaveform", body)
+        self.assertIn(b"waveBar", body)
+        self.assertIn(b"/api/microphone/browser", body)
 
 
 if __name__ == "__main__":

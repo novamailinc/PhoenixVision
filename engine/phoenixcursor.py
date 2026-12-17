@@ -1268,6 +1268,136 @@ def bgra_bytes(sprite) -> bytes:
 
 
 
+class _WindowsTypes:
+    """Resolved Windows ctypes types for the overlay.
+
+    Attributes are set by _windows_types. Handle attributes are
+    always pointer sized, even when ctypes.wintypes does not
+    define a name such as HCURSOR.
+    """
+
+
+def _windows_types(ctypes_module=None, wintypes_module=None):
+    """Resolve every Windows type the overlay uses.
+
+    ctypes.wintypes has no HCURSOR on some Python builds, and
+    reading it raised AttributeError before the overlay could
+    register its window class. Every handle name therefore falls
+    back to c_void_p, which is the correct pointer sized type
+    for a Windows handle. The remaining scalar and structure
+    types fall back the same way, so a missing name can never
+    stop the overlay from starting.
+    """
+    if ctypes_module is None:
+        import ctypes as ctypes_module
+    if wintypes_module is None:
+        from ctypes import wintypes as wintypes_module
+    c = ctypes_module
+    w = wintypes_module
+    t = _WindowsTypes()
+
+    def pick(name, fallback):
+        value = getattr(w, name, None)
+        return fallback if value is None else value
+
+    for name in ("HCURSOR", "HICON", "HBRUSH", "HINSTANCE", "HWND",
+                 "HDC", "HBITMAP", "HGDIOBJ", "HMENU", "HANDLE"):
+        setattr(t, name, pick(name, c.c_void_p))
+    t.UINT = pick("UINT", c.c_uint)
+    t.DWORD = pick("DWORD", c.c_uint)
+    t.WORD = pick("WORD", c.c_ushort)
+    t.LONG = pick("LONG", c.c_int)
+    t.BOOL = pick("BOOL", c.c_int)
+    t.ATOM = pick("ATOM", c.c_ushort)
+    t.COLORREF = pick("COLORREF", c.c_uint)
+    t.LPCWSTR = pick("LPCWSTR", c.c_wchar_p)
+    t.WPARAM = pick("WPARAM", c.c_size_t)
+    t.LPARAM = pick("LPARAM", c.c_ssize_t)
+    t.LRESULT = pick("LRESULT", c.c_ssize_t)
+
+    class POINT(c.Structure):
+        _fields_ = [("x", t.LONG), ("y", t.LONG)]
+
+    class SIZE(c.Structure):
+        _fields_ = [("cx", t.LONG), ("cy", t.LONG)]
+
+    t.POINT = pick("POINT", POINT)
+    t.SIZE = pick("SIZE", SIZE)
+
+    class WNDCLASSW(c.Structure):
+        _fields_ = [("style", t.UINT), ("lpfnWndProc", c.c_void_p),
+                    ("cbClsExtra", c.c_int), ("cbWndExtra", c.c_int),
+                    ("hInstance", t.HINSTANCE), ("hIcon", t.HICON),
+                    ("hCursor", t.HCURSOR), ("hbrBackground", t.HBRUSH),
+                    ("lpszMenuName", t.LPCWSTR),
+                    ("lpszClassName", t.LPCWSTR)]
+
+    class BITMAPINFOHEADER(c.Structure):
+        _fields_ = [("biSize", t.DWORD), ("biWidth", t.LONG),
+                    ("biHeight", t.LONG), ("biPlanes", t.WORD),
+                    ("biBitCount", t.WORD), ("biCompression", t.DWORD),
+                    ("biSizeImage", t.DWORD), ("biXPelsPerMeter", t.LONG),
+                    ("biYPelsPerMeter", t.LONG), ("biClrUsed", t.DWORD),
+                    ("biClrImportant", t.DWORD)]
+
+    class BLENDFUNCTION(c.Structure):
+        _fields_ = [("BlendOp", c.c_byte), ("BlendFlags", c.c_byte),
+                    ("SourceConstantAlpha", c.c_byte),
+                    ("AlphaFormat", c.c_byte)]
+
+    t.WNDCLASSW = WNDCLASSW
+    t.BITMAPINFOHEADER = BITMAPINFOHEADER
+    t.BLENDFUNCTION = BLENDFUNCTION
+    return t
+
+
+def _bind_windows_api(user32, gdi32, kernel32, ctypes_module, t):
+    """Set pointer safe signatures on every Windows call used.
+
+    Without argtypes and restype, ctypes treats arguments and
+    return values as C int, which truncates 64 bit handles and
+    pointers. Every handle and pointer below is therefore
+    declared with its pointer sized type.
+    """
+    c = ctypes_module
+    kernel32.GetModuleHandleW.argtypes = [t.LPCWSTR]
+    kernel32.GetModuleHandleW.restype = t.HINSTANCE
+    user32.RegisterClassW.argtypes = [c.POINTER(t.WNDCLASSW)]
+    user32.RegisterClassW.restype = t.ATOM
+    user32.DefWindowProcW.argtypes = [t.HWND, t.UINT, t.WPARAM, t.LPARAM]
+    user32.DefWindowProcW.restype = t.LRESULT
+    user32.CreateWindowExW.argtypes = [
+        t.DWORD, t.LPCWSTR, t.LPCWSTR, t.DWORD,
+        c.c_int, c.c_int, c.c_int, c.c_int,
+        t.HWND, t.HMENU, t.HINSTANCE, c.c_void_p]
+    user32.CreateWindowExW.restype = t.HWND
+    user32.GetDC.argtypes = [t.HWND]
+    user32.GetDC.restype = t.HDC
+    user32.ReleaseDC.argtypes = [t.HWND, t.HDC]
+    user32.ReleaseDC.restype = c.c_int
+    user32.UpdateLayeredWindow.argtypes = [
+        t.HWND, t.HDC, c.POINTER(t.POINT), c.POINTER(t.SIZE), t.HDC,
+        c.POINTER(t.POINT), t.COLORREF, c.POINTER(t.BLENDFUNCTION),
+        t.DWORD]
+    user32.UpdateLayeredWindow.restype = t.BOOL
+    user32.ShowWindow.argtypes = [t.HWND, c.c_int]
+    user32.ShowWindow.restype = t.BOOL
+    user32.DestroyWindow.argtypes = [t.HWND]
+    user32.DestroyWindow.restype = t.BOOL
+    gdi32.CreateCompatibleDC.argtypes = [t.HDC]
+    gdi32.CreateCompatibleDC.restype = t.HDC
+    gdi32.CreateDIBSection.argtypes = [
+        t.HDC, c.POINTER(t.BITMAPINFOHEADER), t.UINT,
+        c.POINTER(c.c_void_p), t.HANDLE, t.DWORD]
+    gdi32.CreateDIBSection.restype = t.HBITMAP
+    gdi32.SelectObject.argtypes = [t.HDC, t.HGDIOBJ]
+    gdi32.SelectObject.restype = t.HGDIOBJ
+    gdi32.DeleteObject.argtypes = [t.HGDIOBJ]
+    gdi32.DeleteObject.restype = t.BOOL
+    gdi32.DeleteDC.argtypes = [t.HDC]
+    gdi32.DeleteDC.restype = t.BOOL
+
+
 class WindowsCursorOverlay(_OverlayHealth):
     """Layered click through overlay windows on Windows.
 
@@ -1300,26 +1430,21 @@ class WindowsCursorOverlay(_OverlayHealth):
         self._init_health(manager, size)
         self.ctypes = ctypes
         self.wintypes = wintypes
+        self._win_types = _windows_types(ctypes, wintypes)
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        _bind_windows_api(self.user32, self.gdi32, self.kernel32,
+                          ctypes, self._win_types)
         self._class_name = "PhoenixVirtualCursor"
         self._register_class()
 
     def _register_class(self) -> None:
-        c, w = self.ctypes, self.wintypes
-
-        class WNDCLASSW(c.Structure):
-            _fields_ = [("style", w.UINT), ("lpfnWndProc", c.c_void_p),
-                        ("cbClsExtra", c.c_int), ("cbWndExtra", c.c_int),
-                        ("hInstance", w.HINSTANCE), ("hIcon", w.HICON),
-                        ("hCursor", w.HCURSOR), ("hbrBackground", w.HBRUSH),
-                        ("lpszMenuName", w.LPCWSTR), ("lpszClassName", w.LPCWSTR)]
-
+        c, t = self.ctypes, self._win_types
         self._wndproc = c.WINFUNCTYPE(
-            c.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM)(
+            t.LRESULT, t.HWND, t.UINT, t.WPARAM, t.LPARAM)(
             lambda hwnd, msg, wp, lp: self.user32.DefWindowProcW(hwnd, msg, wp, lp))
-        wc = WNDCLASSW()
+        wc = t.WNDCLASSW()
         wc.lpfnWndProc = c.cast(self._wndproc, c.c_void_p).value
         wc.hInstance = self.kernel32.GetModuleHandleW(None)
         wc.lpszClassName = self._class_name
@@ -1346,24 +1471,15 @@ class WindowsCursorOverlay(_OverlayHealth):
         return win
 
     def _paint(self, win: int, sprite, x: int, y: int) -> None:
-        c, w = self.ctypes, self.wintypes
+        c, t = self.ctypes, self._win_types
         size = _sprite_size(sprite.size[0], minimum=1, maximum=2048)
         if sprite.size[1] != size:
             raise ValueError("cursor sprite must be square")
         clean_x = int(_coordinate(x, "overlay x"))
         clean_y = int(_coordinate(y, "overlay y"))
         data = bgra_bytes(sprite)
-
-        class BITMAPINFOHEADER(c.Structure):
-            _fields_ = [("biSize", w.DWORD), ("biWidth", w.LONG),
-                        ("biHeight", w.LONG), ("biPlanes", w.WORD),
-                        ("biBitCount", w.WORD), ("biCompression", w.DWORD),
-                        ("biSizeImage", w.DWORD), ("biXPelsPerMeter", w.LONG),
-                        ("biYPelsPerMeter", w.LONG), ("biClrUsed", w.DWORD),
-                        ("biClrImportant", w.DWORD)]
-
-        header = BITMAPINFOHEADER()
-        header.biSize = c.sizeof(BITMAPINFOHEADER)
+        header = t.BITMAPINFOHEADER()
+        header.biSize = c.sizeof(t.BITMAPINFOHEADER)
         header.biWidth = size
         header.biHeight = -size
         header.biPlanes = 1
@@ -1391,15 +1507,10 @@ class WindowsCursorOverlay(_OverlayHealth):
                 raise RuntimeError("SelectObject failed: %d"
                                    % c.get_last_error())
 
-            class BLENDFUNCTION(c.Structure):
-                _fields_ = [("BlendOp", c.c_byte), ("BlendFlags", c.c_byte),
-                            ("SourceConstantAlpha", c.c_byte),
-                            ("AlphaFormat", c.c_byte)]
-
-            blend = BLENDFUNCTION(self.AC_SRC_OVER, 0, 255, self.AC_SRC_ALPHA)
-            dst = w.POINT(clean_x, clean_y)
-            src = w.POINT(0, 0)
-            extent = w.SIZE(size, size)
+            blend = t.BLENDFUNCTION(self.AC_SRC_OVER, 0, 255, self.AC_SRC_ALPHA)
+            dst = t.POINT(clean_x, clean_y)
+            src = t.POINT(0, 0)
+            extent = t.SIZE(size, size)
             if not self.user32.UpdateLayeredWindow(
                     win, screen_dc, c.byref(dst), c.byref(extent), mem_dc,
                     c.byref(src), 0, c.byref(blend), self.ULW_ALPHA):

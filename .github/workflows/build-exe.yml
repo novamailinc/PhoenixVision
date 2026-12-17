@@ -5,8 +5,41 @@ on:
     branches: [main]
 permissions:
   contents: write
+env:
+  PHOENIX_VERSION: '5.0.2'
+concurrency:
+  group: phoenixvision-release
+  cancel-in-progress: false
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check release version sources
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+
+          expected = os.environ["PHOENIX_VERSION"]
+          manifest = json.loads(pathlib.Path("version.json").read_text())
+          engine = re.search(
+              r'^VERSION = "([^"]+)"',
+              pathlib.Path("engine/phoenixvision.py").read_text(),
+              re.M).group(1)
+          print("expected", expected)
+          print("version.json", manifest.get("version"))
+          print("engine VERSION", engine)
+          assert manifest.get("version") == expected, manifest
+          assert engine == expected, engine
+          PY
+          bash -n packaging/build_deb.sh
+          for script in linux/*.sh; do bash -n "$script"; done
+          python3 -m py_compile packaging/smoke_installed.py
   build-windows:
+    needs: preflight
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,37 +52,33 @@ jobs:
         run: python -m unittest discover -s tests
       - name: Windows isolation smoke
         run: python tests/windows_isolation_smoke.py
-      - name: Build EXE
-        run: pyinstaller --onefile --name PhoenixVision --collect-all playwright --collect-all pyautogui --hidden-import PIL --hidden-import websockets --collect-all numpy --collect-all sounddevice --hidden-import phoenix_console --hidden-import phoenixvision --hidden-import agent --add-data "engine;engine" --add-data "cloudflare;cloudflare" phoenix_vision_app.py
+      - name: Build fresh EXE
+        shell: pwsh
+        run: |
+          Remove-Item dist, build -Recurse -Force -ErrorAction SilentlyContinue
+          pyinstaller --onefile --name PhoenixVision --collect-all playwright --collect-all pyautogui --hidden-import PIL --hidden-import websockets --collect-all numpy --collect-all sounddevice --hidden-import phoenix_console --hidden-import phoenixvision --hidden-import agent --add-data "engine;engine" --add-data "cloudflare;cloudflare" phoenix_vision_app.py
+          if (-not (Test-Path .\dist\PhoenixVision.exe)) { throw 'PhoenixVision.exe was not built' }
+          Get-Item .\dist\PhoenixVision.exe | Format-List Name, Length, LastWriteTime
       - name: Smoke test EXE localhost
         shell: pwsh
         run: |
           $env:PHOENIX_GATE = 'smoke-test-gate'
           $env:PHOENIX_NO_BROWSER = '1'
           $process = Start-Process .\dist\PhoenixVision.exe -PassThru
-          $ok = $false
-          for ($i = 0; $i -lt 60; $i++) {
-            try {
-              $response = Invoke-WebRequest http://127.0.0.1:8766/ -UseBasicParsing -TimeoutSec 2
-              if ($response.StatusCode -eq 200 -and $response.Content -match 'Phoenix Vision') { $ok = $true; break }
-            } catch {}
-            Start-Sleep -Milliseconds 500
+          try {
+            python packaging/smoke_installed.py --expected-version $env:PHOENIX_VERSION --fake-mic off --timeout 90
+            if ($LASTEXITCODE -ne 0) { throw 'Phoenix Vision EXE installed smoke failed' }
+          } finally {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
           }
-          if (-not $ok) { throw 'Phoenix Vision EXE did not stay alive on localhost 8766' }
-          Write-Host 'Phoenix Vision EXE stayed alive and served card UI on localhost 8766'
-          $audio = Invoke-WebRequest 'http://127.0.0.1:8766/api/audio_tokens?seconds=1&require_wake=0' -UseBasicParsing -TimeoutSec 15
-          if ($audio.StatusCode -ne 200) { throw 'audio_tokens route did not return 200' }
-          Write-Host "audio_tokens route 200 $($audio.Content)"
-          $preview = Invoke-WebRequest 'http://127.0.0.1:8766/api/stream?seconds=1&fps=5&width=640&quality=60' -UseBasicParsing -TimeoutSec 15
-          if ($preview.StatusCode -ne 200 -or $preview.Content.Length -lt 100) { throw 'disarmed preview stream did not return frames' }
-          Write-Host "disarmed preview stream 200 bytes $($preview.Content.Length)"
-          Stop-Process -Id $process.Id -Force
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
-          name: PhoenixVision-windows
+          name: PhoenixVision-windows-5.0.2
           path: dist/PhoenixVision.exe
+          if-no-files-found: error
   build-linux:
+    needs: preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,36 +92,51 @@ jobs:
           python -m pip install --upgrade pip pillow numpy websockets sounddevice python-xlib pyautogui playwright
       - name: Test Phoenix Vision
         run: xvfb-run -a -s "-screen 0 1920x1080x24" python -m unittest discover -s tests
-      - name: Build DEB
-        run: bash packaging/build_deb.sh dist
+      - name: Build fresh DEB
+        env:
+          PHOENIX_EXPECTED_VERSION: '5.0.2'
+        run: |
+          rm -rf dist
+          bash packaging/build_deb.sh dist
+          test "$(find dist -maxdepth 1 -name 'phoenix-vision_*_amd64.deb' | wc -l)" -eq 1
+          test -f "dist/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
+          test "$(dpkg-deb -f "dist/phoenix-vision_${PHOENIX_VERSION}_amd64.deb" Version)" = "$PHOENIX_VERSION"
+          dpkg-deb -I "dist/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
       - name: Install DEB and smoke test
         run: |
-          sudo apt-get install -y ./dist/phoenix-vision_*_amd64.deb
+          sudo apt-get install -y "./dist/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
           dpkg -s phoenix-vision
+          test "$(dpkg-query -W -f='${Version}' phoenix-vision)" = "$PHOENIX_VERSION"
+          grep -q "getUserMedia" /usr/lib/phoenix-vision/phoenix_console.py
+          grep -q "micDevice" /usr/lib/phoenix-vision/phoenix_console.py
+          grep -q "micLevel" /usr/lib/phoenix-vision/phoenix_console.py
           export PHOENIX_HOME="$(mktemp -d)"
           export PHOENIX_NO_BROWSER=1
-          xvfb-run -a -s "-screen 0 1920x1080x24" bash -c '
+          xvfb-run -a -s "-screen 0 1920x1080x24" bash -ec '
             phoenix-vision > /tmp/phoenix-linux.log 2>&1 &
             pid=$!
-            trap "kill $pid || true" EXIT
-            for i in $(seq 1 60); do
-              curl -fsS http://127.0.0.1:8766/ -o /tmp/console.html && break
-              sleep 0.5
-            done
-            grep -q "Phoenix Vision" /tmp/console.html
-            curl -fsS "http://127.0.0.1:8766/api/audio_tokens?seconds=1&require_wake=0" -o /tmp/audio.json
-            cat /tmp/audio.json
-            curl -fsS "http://127.0.0.1:8766/api/stream?seconds=1&fps=5&width=640&quality=60" -o /tmp/preview.bin
-            test "$(stat -c%s /tmp/preview.bin)" -gt 100
-            curl -fsS http://127.0.0.1:8766/api/state -o /tmp/state.json
-            python3 -c "import json;s=json.load(open(\"/tmp/state.json\"));assert s[\"version\"]==\"5.0.1\",s;assert s[\"armed\"] is False,s;print(\"linux state ok\",s[\"version\"],\"disarmed\")"
-            cat /tmp/phoenix-linux.log
+            trap "kill $pid || true; cat /tmp/phoenix-linux.log" EXIT
+            PYTHONPATH=/usr/lib/phoenix-vision/vendor \
+            PLAYWRIGHT_BROWSERS_PATH=/usr/lib/phoenix-vision/browsers \
+              python3 packaging/smoke_installed.py \
+                --expected-version "$PHOENIX_VERSION" \
+                --fake-mic require \
+                --screenshot /tmp/phoenix-waveform.png \
+                --require-overlay-running \
+                --timeout 90
           '
+      - name: Upload waveform screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhoenixVision-waveform-5.0.2
+          path: /tmp/phoenix-waveform.png
+          if-no-files-found: error
       - name: Upload DEB
         uses: actions/upload-artifact@v4
         with:
-          name: PhoenixVision-linux
-          path: dist/phoenix-vision_*_amd64.deb
+          name: PhoenixVision-linux-5.0.2
+          path: dist/phoenix-vision_5.0.2_amd64.deb
+          if-no-files-found: error
   release:
     needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
@@ -100,18 +144,27 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: Verify release assets
+        run: |
+          test -f artifacts/PhoenixVision-windows-5.0.2/PhoenixVision.exe
+          test -f "artifacts/PhoenixVision-linux-5.0.2/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
+          test "$(find artifacts -name 'phoenix-vision_*_amd64.deb' | wc -l)" -eq 1
+          ls -lh artifacts/PhoenixVision-windows-5.0.2/PhoenixVision.exe \
+            "artifacts/PhoenixVision-linux-5.0.2/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
+          sha256sum artifacts/PhoenixVision-windows-5.0.2/PhoenixVision.exe \
+            "artifacts/PhoenixVision-linux-5.0.2/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.0.1
-          name: Phoenix Vision 5.0.1
+          tag_name: v5.0.2
+          name: Phoenix Vision 5.0.2
           body: |
-            Phoenix Vision 5.0.1 rectifies every section and fixes the PC defects from live logs.
-            Windows PhoenixVision.exe and Linux phoenix-vision DEB both built and smoke tested in Actions.
-            Audio relay route aligned, real microphone PCM streams to relay, no repeated 404.
-            Live entire desktop preview renders while disarmed, control stays armed gated.
-            Routine successful polls no longer flood the console log.
+            Phoenix Vision 5.0.2 makes browser microphone capture primary.
+            The console selects the exact microphone device with getUserMedia, shows a live level meter and waveform bars, and streams PCM to the browser ingest endpoint with speech energy state.
+            Sounddevice remains fallback only.
+            Windows PhoenixVision.exe and Linux phoenix-vision DEB both built fresh and smoke tested in Actions.
+            The DEB install smoke checks console microphone controls, browser ingest speech energy, cursor overlay state, preview stream, and a fake microphone browser run when Chromium is available.
             Download only the file for your computer. It starts disarmed.
           files: |
-            artifacts/PhoenixVision-windows/PhoenixVision.exe
-            artifacts/PhoenixVision-linux/phoenix-vision_*_amd64.deb
+            artifacts/PhoenixVision-windows-5.0.2/PhoenixVision.exe
+            artifacts/PhoenixVision-linux-5.0.2/phoenix-vision_5.0.2_amd64.deb
