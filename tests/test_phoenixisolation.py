@@ -9,9 +9,11 @@ import phoenixwindows_isolation as win
 
 class ScopeTests(unittest.TestCase):
     def test_path_inside_scope_allowed(self):
-        scopes = iso.PermissionScopes(filesystem_write=["/tmp/agent"])
-        self.assertEqual(scopes.check_path("/tmp/agent/a.txt", True),
-                         "/tmp/agent/a.txt")
+        import tempfile
+        root = Path(tempfile.gettempdir()) / "agent"
+        scopes = iso.PermissionScopes(filesystem_write=[str(root)])
+        self.assertEqual(scopes.check_path(str(root / "a.txt"), True),
+                         str((root / "a.txt").resolve()))
 
     def test_path_outside_scope_refused(self):
         scopes = iso.PermissionScopes(filesystem_write=["/tmp/agent"])

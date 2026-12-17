@@ -209,7 +209,7 @@ def main():
 
     user_cursor_after = user_backend.cursor()
     proof = {
-        "version": "5.0.0",
+        "version": "5.0.1",
         "agents": {aid: env.state() for aid, env in envs.items()},
         "results": results,
         "clipboard": {"alpha": clip_alpha, "beta": clip_beta},

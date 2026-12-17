@@ -13,26 +13,50 @@ async def main():
     gate = Path(args.token_file).read_text(encoding='utf-8-sig').strip()
     engine_token = Path(args.engine_token_file).read_text(encoding='utf-8-sig').strip()
     headers = {'Authorization': 'Bearer ' + gate, 'User-Agent': 'Mozilla/5.0 PhoenixVision/1.0'}
+    engine_headers = {'Authorization': 'Bearer ' + engine_token, 'User-Agent': 'Mozilla/5.0 PhoenixVision/1.0'}
     async with websockets.connect(args.relay.rstrip('/') + '/agent', additional_headers=headers, ping_interval=10, ping_timeout=20) as ws:
         async def frames():
+            backoff = 1
             while True:
                 try:
-                    req = urllib.request.Request('http://127.0.0.1:8765/frame?format=jpeg&quality=72&max_width=1280', headers={'Authorization':'Bearer '+engine_token})
+                    req = urllib.request.Request('http://127.0.0.1:8765/frame?format=jpeg&quality=72&max_width=1280', headers=engine_headers)
                     with urllib.request.urlopen(req, timeout=10) as response:
                         data = response.read()
                     await ws.send(json.dumps({'type':'frame','format':'jpeg','data':base64.b64encode(data).decode()}))
+                    backoff = 1
                 except Exception:
-                    await asyncio.sleep(1)
+                    await asyncio.sleep(backoff)
+                    backoff = min(15, backoff * 2)
+                    continue
                 await asyncio.sleep(0.05)
         async def audio_tokens():
+            backoff = 1
             while True:
                 try:
-                    req = urllib.request.Request('http://127.0.0.1:8765/audio_tokens?seconds=2&require_wake=0', headers={'Authorization':'Bearer '+engine_token,'User-Agent':'Mozilla/5.0 PhoenixVision/1.0'})
+                    req = urllib.request.Request('http://127.0.0.1:8765/audio_tokens?seconds=2&require_wake=0', headers=engine_headers)
                     with urllib.request.urlopen(req, timeout=10) as response:
                         payload = json.loads(response.read())
-                    await ws.send(json.dumps({'type':'audio_tokens','tokens':payload.get('tokens',[])}))
+                    tokens = payload.get('tokens') or []
+                    if tokens:
+                        await ws.send(json.dumps({
+                            'type': 'audio_tokens',
+                            'tokens': tokens,
+                            'count': len(tokens),
+                            'transport': payload.get('transport', 'pcm_stream'),
+                            'microphone': payload.get('microphone'),
+                            'acoustic_features_are_speech_tokens': False,
+                        }))
+                        backoff = 1
+                    elif not payload.get('available'):
+                        # Microphone missing or muted. Exact error rides
+                        # in payload, back off instead of polling spam.
+                        await asyncio.sleep(backoff)
+                        backoff = min(30, backoff * 2)
+                    else:
+                        await asyncio.sleep(0.25)
                 except Exception:
-                    await asyncio.sleep(1)
+                    await asyncio.sleep(backoff)
+                    backoff = min(30, backoff * 2)
         task = asyncio.create_task(frames())
         audio_task = asyncio.create_task(audio_tokens())
         try:

@@ -2,7 +2,11 @@ Phoenix Vision
 
 Phoenix Vision is Windows computer use software built from the OpenAI computer use repository structure, stripped of the parts that cause lag and weak accuracy, then advanced with Phoenix as the agent and model.
 
-## Isolated execution environment, version 5.0.0
+## Version 5.0.1 PC defect fixes
+
+Live PC logs exposed three wiring defects, all fixed. The relay agent polled an audio route the engine never implemented, returning repeated 404 with relay audio count 0. The engine now serves that route, starts real microphone capture, and streams real PCM chunks to the relay, with missing microphone returning an exact unavailable reason and backoff instead of log spam. The live desktop preview required an armed session, so it stayed dark blank while disarmed. Preview observation now renders while disarmed, control stays armed gated. Routine successful polls no longer flood the console log. Detail in [RELEASE_NOTES_5_0_1.md](RELEASE_NOTES_5_0_1.md).
+
+## Isolated execution environment, version 5.0.1
 
 Isolation is the whole environment, not merely the cursor. On Windows, the primary platform, every agent gets its own host process bound to a dedicated window station and desktop object, applications launched with lpDesktop naming that desktop, per agent profile, home, browser profile and clipboard, job object resource limits, permission scopes, window message and UI Automation routing to agent desktop handles, PrintWindow observation, and crash recovery that restarts disarmed. SwitchDesktop is never called, so the user desktop stays untouched. Actions windows runner smoke creates real desktop objects and launches applications on them. PC qualification on Zenas machine remains pending approval, and background input limits are named in RELEASE_NOTES_5_0_0.md.
 

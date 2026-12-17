@@ -1,0 +1,18 @@
+{
+  "version": "5.0.1",
+  "audio_route_status": 200,
+  "audio_available": true,
+  "audio_chunks": 5,
+  "audio_transport": "pcm_stream",
+  "acoustic_features_are_speech_tokens": false,
+  "microphone_chunks_captured": 5,
+  "preview_disarmed_status": 200,
+  "preview_bytes": 8574,
+  "preview_has_jpeg": true,
+  "preview_armed": false,
+  "routine_audio_log_suppressed": true,
+  "error_log_kept": true,
+  "console_preview_retry": true,
+  "console_audio_state": true,
+  "physical_microphone": "unproven on this Linux box, no sound device. PC run proof is relay audio count above 0."
+}

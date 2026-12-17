@@ -74,7 +74,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from phoenixisolation import (IsolationRefusal, PermissionScopes,
                               ResourceLimits)
 
-VERSION = "5.0.0"
+VERSION = "5.0.1"
 IS_WINDOWS = sys.platform == "win32"
 
 DESKTOP_ALL_ACCESS = 0x01FF

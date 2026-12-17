@@ -59,7 +59,7 @@ except Exception:  # pragma: no cover
     DirectTransportServer = None  # type: ignore
 
 
-VERSION = "5.0.0"
+VERSION = "5.0.1"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -1790,6 +1790,8 @@ class BridgeState:
     audio_engine: Any = field(default_factory=lambda: StreamedAudioEngine() if StreamedAudioEngine else None)
     browser_controller: Any = None
     microphone_capture: Any = None
+    microphone_error: str = ""
+    audio_poll_lock: threading.Lock = field(default_factory=threading.Lock)
     concurrent_controller: Any = None
     published_controller: Any = None
     agent_session: Any = None
@@ -1984,6 +1986,61 @@ class BridgeState:
         capture = self.microphone_capture.state() if self.microphone_capture else {"running": False}
         return {"ok": True, "microphone": capture,
                 "audio_stream": self.audio_engine.state() if self.audio_engine else None}
+
+    def audio_tokens(self, seconds: float = 2, require_wake: bool = False) -> Dict[str, Any]:
+        """Relay audio poll used by the Cloudflare agent.
+
+        Starts the real microphone capture on first poll and drains real
+        PCM chunks from the bounded audio buffer. The route name is kept
+        for relay compatibility, but the payload is honest PCM transport,
+        never acoustic features renamed as learned speech tokens. A
+        missing microphone returns 200 with available false and the exact
+        error, so the relay backs off instead of spamming 404 logs.
+        """
+        if seconds <= 0 or seconds > 10:
+            raise ValueError("audio poll seconds must be from 1 to 10")
+        if self.audio_engine is None or MicrophoneCapture is None:
+            return {"ok": True, "available": False, "tokens": [], "count": 0,
+                    "error": "microphone capture unavailable in this build",
+                    "transport": "pcm_stream",
+                    "acoustic_features_are_speech_tokens": False}
+        if self.settings.get("voice_muted"):
+            return {"ok": True, "available": False, "tokens": [], "count": 0,
+                    "error": "microphone listening is muted",
+                    "transport": "pcm_stream",
+                    "acoustic_features_are_speech_tokens": False}
+        with self.audio_poll_lock:
+            self.audio_engine.require_wake = require_wake
+            self.audio_engine.awake = not require_wake
+            self.audio_engine.set_host_capabilities({"accepts_pcm": True})
+            capture = self.microphone_capture
+            if capture is None or not getattr(capture, "running", False):
+                try:
+                    if capture is None:
+                        capture = MicrophoneCapture(self.audio_engine)
+                        self.microphone_capture = capture
+                    capture.start()
+                    self.microphone_error = ""
+                except Exception as exc:
+                    self.microphone_error = str(exc)
+                    return {"ok": True, "available": False, "tokens": [],
+                            "count": 0, "error": self.microphone_error,
+                            "microphone": capture.state() if capture else {"running": False},
+                            "transport": "pcm_stream",
+                            "acoustic_features_are_speech_tokens": False}
+            deadline = time.time() + min(float(seconds), 2.0)
+            chunks = self.audio_engine.buffer.drain(limit=200)
+            while not chunks and time.time() < deadline:
+                time.sleep(0.05)
+                chunks = self.audio_engine.buffer.drain(limit=200)
+            tokens = [self.audio_engine.interface.encode_chunk(chunk)
+                      for chunk in chunks]
+            return {"ok": True, "available": True, "tokens": tokens,
+                    "count": len(tokens),
+                    "microphone": capture.state(),
+                    "audio_stream": self.audio_engine.state(),
+                    "transport": "pcm_stream",
+                    "acoustic_features_are_speech_tokens": False}
 
     def audio_interface_negotiate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         self.require_scope(("voice", "full"))
@@ -2300,6 +2357,8 @@ class BridgeState:
             "stream_stats": dict(self.stream_stats),
             "visual_stream": self.visual_engine.state() if self.visual_engine else None,
             "audio_stream": self.audio_engine.state() if self.audio_engine else None,
+            "microphone": self.microphone_capture.state() if self.microphone_capture else {"running": False},
+            "microphone_error": self.microphone_error,
             "concurrent_runtime": self.concurrent_state(start=False),
             "published_controller": self.published_state(),
         }
@@ -4002,14 +4061,37 @@ class BridgeState:
         return {"ok": True, "results": results, "action_count": self.action_count}
 
 
+_QUIET_HTTP_PATHS = ("/frame", "/audio_tokens", "/state", "/stream",
+                     "/health", "/microphone_state")
+
+
+def http_log_suppressed(message: str) -> bool:
+    """Routine successful polls must not flood the PC console log."""
+    for path in _QUIET_HTTP_PATHS:
+        if ('"%s ' % path) in message or (' %s?' % path) in message \
+                or (' %s ' % path) in message:
+            return " 200 " in message
+    return False
+
+
 def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "PhoenixVision/" + VERSION
 
+        _last_log_message = ""
+        _last_log_at = 0.0
+
         def log_message(self, format: str, *args: Any) -> None:
-            sys.stderr.write(
-                "%s %s\n" % (utc_now(), format % args)
-            )
+            message = format % args
+            if http_log_suppressed(message):
+                return
+            now = time.time()
+            if message == Handler._last_log_message \
+                    and now - Handler._last_log_at < 30:
+                return
+            Handler._last_log_message = message
+            Handler._last_log_at = now
+            sys.stderr.write("%s %s\n" % (utc_now(), message))
 
         def _authorized(self) -> bool:
             header = self.headers.get("Authorization", "")
@@ -4108,7 +4190,9 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                     )
                 elif parsed.path == "/stream":
                     query = urllib.parse.parse_qs(parsed.query)
-                    state.require_scope(("view", "control", "full"))
+                    # Live desktop preview is observation only and must
+                    # render while disarmed. Control stays armed gated.
+                    # Auth token is still required above.
                     fps = float(
                         query.get(
                             "fps", [str(state.settings.get("stream_fps", 15))]
@@ -4147,8 +4231,6 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                     sent = 0
                     started = time.time()
                     while deadline is None or time.time() < deadline:
-                        if not state.refresh_armed():
-                            break
                         frame_started = time.time()
                         image, metadata = state.frame(
                             max_width=width,
@@ -4204,6 +4286,12 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                         time.sleep(
                             max(0.001, interval - (time.time() - frame_started))
                         )
+                elif parsed.path == "/audio_tokens":
+                    query = urllib.parse.parse_qs(parsed.query)
+                    self._send_json(200, state.audio_tokens(
+                        seconds=float(query.get("seconds", ["2"])[0]),
+                        require_wake=query.get("require_wake", ["0"])[0] == "1",
+                    ))
                 elif parsed.path == "/voice_stream":
                     query = urllib.parse.parse_qs(parsed.query)
                     seconds = float(query.get("seconds", ["30"])[0])

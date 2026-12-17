@@ -25,6 +25,7 @@ from phoenixvision import (  # noqa: E402
     Client,
     PyAutoGuiBackend,
     encode_png_rgba,
+    http_log_suppressed,
     make_handler,
 )
 
@@ -254,6 +255,63 @@ class PhoenixVisionTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(caught.exception.code, 401)
+
+    def test_audio_tokens_route_returns_real_pcm_chunks(self):
+        class FakeCapture:
+            running = True
+
+            def state(self):
+                return {"running": True, "chunks_captured": 1}
+
+        self.state.microphone_capture = FakeCapture()
+        pcm = b"\x00\x10" * 320
+        self.state.audio_engine.feed_pcm(pcm, sample_rate=16000, channels=1)
+        payload = self.client.json(
+            "GET", "/audio_tokens?seconds=1&require_wake=0")
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["available"])
+        self.assertEqual(payload["count"], 1)
+        self.assertEqual(payload["transport"], "pcm_stream")
+        self.assertFalse(payload["acoustic_features_are_speech_tokens"])
+        token = payload["tokens"][0]
+        self.assertEqual(token["event"], "pcm_chunk")
+        self.assertTrue(token["pcm_base64"])
+
+    def test_audio_tokens_route_never_404_when_microphone_missing(self):
+        class BrokenCapture:
+            running = False
+
+            def start(self):
+                raise RuntimeError("no microphone device")
+
+            def state(self):
+                return {"running": False}
+
+        self.state.microphone_capture = BrokenCapture()
+        payload = self.client.json(
+            "GET", "/audio_tokens?seconds=1&require_wake=0")
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["available"])
+        self.assertEqual(payload["tokens"], [])
+        self.assertIn("no microphone", payload["error"])
+
+    def test_preview_stream_renders_while_disarmed(self):
+        self.assertFalse(self.state.armed)
+        headers, body = self.client.request(
+            "GET", "/stream?seconds=1&fps=5&width=640&quality=60")
+        self.assertIn("multipart", headers.get("Content-Type", ""))
+        self.assertIn(b"phoenixvisionframe", body)
+        self.assertTrue(b"\xff\xd8" in body or b"\x89PNG" in body)
+
+    def test_routine_poll_logs_suppressed_errors_kept(self):
+        self.assertTrue(http_log_suppressed(
+            '"GET /audio_tokens?seconds=2&require_wake=0 HTTP/1.1" 200 -'))
+        self.assertTrue(http_log_suppressed(
+            '"GET /frame?format=jpeg HTTP/1.1" 200 -'))
+        self.assertFalse(http_log_suppressed(
+            '"GET /audio_tokens?seconds=2 HTTP/1.1" 404 -'))
+        self.assertFalse(http_log_suppressed(
+            '"POST /action HTTP/1.1" 200 -'))
 
     def test_view_scope_cannot_control_or_use_voice(self):
         self.client.json(
