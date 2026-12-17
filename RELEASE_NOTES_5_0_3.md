@@ -11,3 +11,5 @@ Frame latency work aligns consumers through a 50 millisecond frame cache, lowers
 Proof and release details are recorded after Actions, installed Linux DEB browser fake microphone test, signed out asset verification and screenshot proof.
 
 Listening connected state updates immediately on browser capture and every real chunk. Waveform screenshot proof waits for at least 24 raised bars and listening state.
+
+Automated installed DEB proof uses a labeled test audio source through the real browser getUserMedia path only. No fake microphone, mock backend or mock frontend ships in Phoenix Vision. Final voice proof is Zenas physical PC microphone speech through relay.

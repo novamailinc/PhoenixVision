@@ -303,6 +303,8 @@ def check_fake_microphone(console, mode, screenshot=""):
             options = page.evaluate(
                 "() => Array.from(document.querySelectorAll("
                 "'#micDevice option')).map(o => o.textContent)")
+            print("automated test audio source only, not shipped fake")
+            page.click("#micButton")
             print("fake microphone hook startBrowserMic=%s "
                   "device options=%s" % (hook, options))
             page.wait_for_function(
