@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent / "engine"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 
 from phoenixconcurrent import ConcurrentRuntime, PRIORITY_BACKGROUND, PRIORITY_USER
 
@@ -97,9 +97,9 @@ async def main_async():
             await asyncio.sleep(0.008)
 
     async def audio_source():
-        yield {"event": "audio_token", "voice_active": True, "token": 101}
+        yield {"event": "acoustic_feature", "voice_active": True, "feature_id": 101}
         await asyncio.sleep(0.03)
-        yield {"event": "audio_token", "voice_active": True, "token": 102}
+        yield {"event": "acoustic_feature", "voice_active": True, "feature_id": 102}
         while not stop_frames:
             await asyncio.sleep(0.1)
 

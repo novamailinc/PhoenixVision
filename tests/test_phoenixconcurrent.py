@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from phoenixconcurrent import (
     ActionProposal,
@@ -340,7 +341,7 @@ class RuntimeTests(unittest.TestCase):
                 self.assertTrue(executed)
                 self.assertTrue(state_path.exists())
                 saved = json.loads(state_path.read_text())
-                self.assertEqual(saved["version"], "4.2.0")
+                self.assertEqual(saved["version"], "4.3.0")
             finally:
                 controller.stop()
 
@@ -352,7 +353,8 @@ class BridgeIntegrationTests(unittest.TestCase):
         from http.server import ThreadingHTTPServer
         import phoenixvision
 
-        state = phoenixvision.BridgeState(backend=phoenixvision.MockBackend(), token="<redacted>")
+        from mock_backend import MockBackend
+        state = phoenixvision.BridgeState(backend=MockBackend(), token="<redacted>")
         server = ThreadingHTTPServer(("127.0.0.1", 0), phoenixvision.make_handler(state))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -419,7 +421,7 @@ class BridgeIntegrationTests(unittest.TestCase):
             "/concurrent/interrupt",
         ):
             self.assertIn(path, source)
-        self.assertEqual(phoenixvision.VERSION, "4.2.0")
+        self.assertEqual(phoenixvision.VERSION, "4.3.0")
         self.assertTrue(hasattr(phoenixvision.BridgeState, "concurrent_instruction"))
         self.assertTrue(hasattr(phoenixvision.Client, "concurrent_instruction"))
 

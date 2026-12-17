@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent / "engine"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 
 from phoenixstream import VisualStreamEngine, plan_crop
 from phoenixaudio import StreamedAudioEngine
@@ -71,8 +71,8 @@ def main():
     visual_state = visual.state()
 
     audio = StreamedAudioEngine(mode="drive")
-    token_events = audio.feed_pcm(pcm_tone(0.6))
-    tokens = [event for event in token_events if event.get("event") == "audio_token"]
+    audio_events = audio.feed_pcm(pcm_tone(0.6))
+    features = [event for event in audio_events if event.get("event") == "acoustic_feature"]
     partials = [
         "open my browser",
         "open my browser go to github",
@@ -110,8 +110,8 @@ def main():
             "elapsed_seconds": round(time.time() - started, 2),
         },
         "audio": {
-            "tokens": len(tokens),
-            "voice_active_tokens": sum(1 for token in tokens if token.get("voice_active")),
+            "acoustic_features": len(features),
+            "voice_active_features": sum(1 for feature in features if feature.get("voice_active")),
             "partials": partials,
             "early_plans": len(early),
             "early_executable": sum(1 for event in early if event.get("executable_now")),

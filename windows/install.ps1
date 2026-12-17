@@ -2,7 +2,8 @@ $ErrorActionPreference = 'Stop'
 $Source = Split-Path -Parent $PSScriptRoot
 $InstallDir = Join-Path $env:USERPROFILE 'PhoenixVision'
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-Copy-Item -Recurse -Force (Join-Path $Source '*') $InstallDir
+Get-ChildItem -Force $Source | Where-Object { $_.Name -notin @('tests','__pycache__') } | ForEach-Object { Copy-Item -Recurse -Force $_.FullName $InstallDir }
+Get-ChildItem -Recurse -Force $InstallDir -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force
 $Desktop = [Environment]::GetFolderPath('Desktop')
 $Startup = [Environment]::GetFolderPath('Startup')
 $Shell = New-Object -ComObject WScript.Shell

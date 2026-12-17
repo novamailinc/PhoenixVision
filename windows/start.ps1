@@ -11,12 +11,12 @@ if (-not $Python) {
 }
 if (-not $Python) { throw 'Python could not be installed automatically.' }
 
-cmd.exe /c "`"$Python`" -3 -c ""import pyautogui, PIL, playwright, websockets"" >nul 2>nul"
+cmd.exe /c "`"$Python`" -3 -c ""import pyautogui, PIL, playwright, websockets, sounddevice"" >nul 2>nul"
 if ($LASTEXITCODE -ne 0) {
   Write-Host 'Installing Phoenix Vision dependencies automatically.'
-  & $Python -3 -m pip install --upgrade pip pyautogui pillow playwright websockets
+  & $Python -3 -m pip install --upgrade pip pyautogui pillow playwright websockets sounddevice
 }
-cmd.exe /c "`"$Python`" -3 -c ""import pyautogui, PIL, playwright, websockets; print('Dependencies ready')"""
+cmd.exe /c "`"$Python`" -3 -c ""import pyautogui, PIL, playwright, websockets, sounddevice; print('Dependencies ready')"""
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation did not complete.' }
 
 $TokenPath = Join-Path $Data 'token.txt'

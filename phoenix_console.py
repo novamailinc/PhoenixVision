@@ -18,7 +18,7 @@ HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name
 <div class="setting">Keyboard speed <b id="keyboardValue">Maximum</b><input id="typingSpeed" type="range" min="1" max="100" value="100" oninput="saveSettings()"></div>
 <div class="setting">Stream speed <b id="streamValue">60 fps</b><input id="streamFps" type="range" min="5" max="60" value="60" oninput="saveSettings()"></div>
 <div class="setting">Accuracy <b>Maximum</b></div><button class="primary" style="width:100%;margin-top:15px" onclick="maxSettings()">Max speed and accuracy</button></div>
-<div class="actions"><button class="primary" onclick="armFull()">Give full access</button><button class="danger" onclick="stopAll()">Emergency stop</button></div>
+<div class="actions"><button class="primary" onclick="armFull()">Give full access</button><button class="danger" onclick="stopAll()">Emergency stop</button><button class="danger" onclick="checkUpdates()">Check for updates</button></div>
 <footer><span>Compact card UI</span><span>Automatic dependencies</span><span>No API key</span><span>cursor.kilomene1960.workers.dev</span></footer>
 </main></div><script>
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});return r.json()}
@@ -26,8 +26,9 @@ function setMode(el){document.querySelectorAll('.mode').forEach(b=>b.classList.r
 async function saveSettings(){const mouse=+mouseSpeed.value,typing=+typingSpeed.value,fps=+streamFps.value;mouseValue.textContent=mouse===100?'Maximum':mouse;keyboardValue.textContent=typing===100?'Maximum':typing;streamValue.textContent=fps+' fps';await post('/api/settings',{action_speed:'fastest',mouse_speed:mouse/20,typing_speed:typing/20,stream_fps:fps,frame_pump_fps:fps,accuracy_mode:'maximum'})}
 async function maxSettings(){mouseSpeed.value=100;typingSpeed.value=100;streamFps.value=60;await saveSettings()}
 async function armFull(){await post('/api/arm',{minutes:120,scope:'full',full_takeover:true,reason:'Zenas full access'});refresh()}
-async function stopAll(){await post('/api/disarm',{reason:'Emergency stop'});refresh()}
-async function refresh(){try{const s=await (await fetch('/api/state')).json();mode.textContent=s.full_takeover?'FULL TAKEOVER':(s.armed?s.armed_scope.toUpperCase():'DISARMED');frameAge.textContent='FRAME AGE '+(s.stream_stats?.last_frame_age_ms||0)+' MS'}catch(e){}}
+async function stopAll(){await post('/api/controller/interrupt',{reason:'Emergency stop',disarm:true});refresh()}
+async function checkUpdates(){const r=await post('/api/controller/update_check',{});transcript.textContent=r.update_available?('Phoenix Vision '+r.latest+' is available. Installing needs your consent.'):(r.ok?('Phoenix Vision '+r.current+' is current.'):'Phoenix Vision could not check for updates right now.')}
+async function refresh(){try{const s=await (await fetch('/api/state')).json();mode.textContent=s.full_takeover?'FULL TAKEOVER':(s.armed?s.armed_scope.toUpperCase():'DISARMED');frameAge.textContent='FRAME AGE '+(s.stream_stats?.last_frame_age_ms||0)+' MS · '+(s.published_controller?.health?.cursor?.label||'Ready')+' · '+(s.version||'')}catch(e){}}
 stream.src='/api/stream?seconds=3600&fps=60&width=1366&quality=78';refresh();setInterval(refresh,2000);
 </script></body></html>"""
 

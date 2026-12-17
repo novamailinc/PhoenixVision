@@ -16,7 +16,7 @@ class ContinuousPipeline:
     def __init__(self, visual_source, audio_source, perception, action_executor):
         self.visual_source=visual_source; self.audio_source=audio_source; self.perception=perception; self.action_executor=action_executor
         self.visual=LatestOnly(); self.audio=LatestOnly(); self.actions=asyncio.Queue(); self.running=False
-        self.metrics={'visual_frames':0,'audio_tokens':0,'perceptions':0,'actions_started':0,'actions_completed':0,'overlap_events':0,'started_at':None}
+        self.metrics={'visual_frames':0,'audio_events':0,'perceptions':0,'actions_started':0,'actions_completed':0,'overlap_events':0,'started_at':None}
         self.action_running=False
     async def visual_lane(self):
         async for frame in self.visual_source():
@@ -24,10 +24,10 @@ class ContinuousPipeline:
             if self.action_running: self.metrics['overlap_events']+=1
             await self.visual.put(frame)
     async def audio_lane(self):
-        async for token in self.audio_source():
-            self.metrics['audio_tokens']+=1
+        async for audio_event in self.audio_source():
+            self.metrics['audio_events']+=1
             if self.action_running: self.metrics['overlap_events']+=1
-            await self.audio.put(token)
+            await self.audio.put(audio_event)
     async def perception_lane(self):
         visual_sequence=0; audio_sequence=0
         while self.running:

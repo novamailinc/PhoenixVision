@@ -36,18 +36,24 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 try:
     from phoenixstream import VisualStreamEngine, plan_crop, crop_point_to_screen
-    from phoenixaudio import StreamedAudioEngine
+    from phoenixaudio import MicrophoneCapture, StreamedAudioEngine, acoustic_features_pcm16
     from phoenixconcurrent import ConcurrentController, ConcurrentRuntime
+    from phoenixcontroller import PersistentController, check_for_update, relay_health
 except Exception:  # pragma: no cover
     VisualStreamEngine = None  # type: ignore
     StreamedAudioEngine = None  # type: ignore
+    MicrophoneCapture = None  # type: ignore
+    acoustic_features_pcm16 = None  # type: ignore
     ConcurrentController = None  # type: ignore
     ConcurrentRuntime = None  # type: ignore
+    PersistentController = None  # type: ignore
+    check_for_update = None  # type: ignore
+    relay_health = None  # type: ignore
     plan_crop = None  # type: ignore
     crop_point_to_screen = None  # type: ignore
 
 
-VERSION = "4.2.0"
+VERSION = "4.3.0"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -65,75 +71,6 @@ def png_chunk(kind: bytes, data: bytes) -> bytes:
         + data
         + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
     )
-
-
-def tokenize_pcm16(
-    data: bytes,
-    sample_rate: int = 16000,
-    frame_ms: int = 20,
-    start_sequence: int = 0,
-) -> List[Dict[str, Any]]:
-    if sample_rate <= 0 or frame_ms <= 0:
-        raise ValueError("sample rate and frame milliseconds must be positive")
-    samples_per_frame = max(1, round(sample_rate * frame_ms / 1000))
-    bytes_per_frame = samples_per_frame * 2
-    tokens: List[Dict[str, Any]] = []
-    frequencies = (125, 250, 500, 1000, 2000, 4000)
-    for offset in range(0, len(data), bytes_per_frame):
-        chunk = data[offset : offset + bytes_per_frame]
-        if len(chunk) < 2:
-            continue
-        samples = [
-            int.from_bytes(chunk[index : index + 2], "little", signed=True) / 32768
-            for index in range(0, len(chunk) - 1, 2)
-        ]
-        if not samples:
-            continue
-        rms = math.sqrt(sum(sample * sample for sample in samples) / len(samples))
-        peak = max(abs(sample) for sample in samples)
-        crossings = sum(
-            1
-            for first, second in zip(samples, samples[1:])
-            if (first < 0 <= second) or (second < 0 <= first)
-        )
-        bands: List[float] = []
-        for frequency in frequencies:
-            omega = 2 * math.pi * frequency / sample_rate
-            coefficient = 2 * math.cos(omega)
-            previous = 0.0
-            previous_previous = 0.0
-            for sample in samples:
-                current = sample + coefficient * previous - previous_previous
-                previous_previous = previous
-                previous = current
-            power = (
-                previous_previous * previous_previous
-                + previous * previous
-                - coefficient * previous * previous_previous
-            )
-            bands.append(round(math.sqrt(max(0.0, power)) / len(samples), 6))
-        dominant = frequencies[max(range(len(bands)), key=lambda index: bands[index])]
-        energy_bucket = min(15, int(rms * 40))
-        pitch_bucket = min(15, int(math.log2(max(1, dominant / 125)) * 3))
-        token_id = energy_bucket * 256 + pitch_bucket * 16 + min(15, crossings // 4)
-        sequence = start_sequence + len(tokens)
-        tokens.append(
-            {
-                "event": "audio_token",
-                "sequence": sequence,
-                "time_ms": sequence * frame_ms,
-                "frame_ms": frame_ms,
-                "sample_rate": sample_rate,
-                "rms": round(rms, 6),
-                "peak": round(peak, 6),
-                "zero_crossings": crossings,
-                "bands": bands,
-                "dominant_hz": dominant,
-                "voice_active": rms >= 0.015,
-                "token": token_id,
-            }
-        )
-    return tokens
 
 
 def encode_png_rgba(width: int, height: int, rgba: bytes) -> bytes:
@@ -420,289 +357,6 @@ class Backend:
 
     def emergency_stop_pressed(self) -> bool:
         return False
-
-
-class MockBackend(Backend):
-    """Deterministic desktop used for tests and safe local rehearsal."""
-
-    name = "mock"
-
-    def __init__(self, width: int = 1280, height: int = 720) -> None:
-        super().__init__()
-        self.info = ScreenInfo(0, 0, width, height)
-        self.cursor_x = width // 2
-        self.cursor_y = height // 2
-        self.actions: List[Dict[str, Any]] = []
-        self.typed = ""
-        self.spoken: List[str] = []
-        self.overlays: List[Dict[str, Any]] = []
-        self.active_title = "Phoenix Vision rehearsal window"
-        self.mock_transcript = "open the rehearsal window"
-        self.clipboard = ""
-        self.launched: List[str] = []
-        self._red_row = bytes(
-            18 + (x * 35 // max(1, width)) for x in range(width)
-        )
-        self._base_pixels: Optional[bytearray] = None
-        self.lock = threading.RLock()
-
-    def screen_info(self) -> ScreenInfo:
-        return self.info
-
-    def screenshot_rgba(self) -> Tuple[ScreenInfo, bytes]:
-        width = self.info.width
-        height = self.info.height
-        if self._base_pixels is None:
-            base = bytearray(width * height * 4)
-            for y in range(height):
-                green = 24 + (y * 45 // max(1, height))
-                row = bytearray(width * 4)
-                row[0::4] = self._red_row
-                row[1::4] = bytes([green]) * width
-                row[2::4] = bytes([42]) * width
-                row[3::4] = bytes([255]) * width
-                start = y * width * 4
-                base[start : start + width * 4] = row
-            self._rect(base, 90, 80, 760, 520, (238, 242, 247, 255))
-            self._rect(base, 90, 80, 760, 126, (24, 92, 160, 255))
-            self._rect(base, 130, 180, 520, 226, (255, 255, 255, 255))
-            self._rect(base, 130, 260, 310, 316, (22, 132, 92, 255))
-            self._rect(base, 340, 260, 520, 316, (210, 220, 232, 255))
-            self._base_pixels = base
-        pixels = bytearray(self._base_pixels)
-        cx, cy = self.cursor()
-        self._rect(pixels, cx - 8, cy - 1, cx + 9, cy + 2, (255, 64, 64, 255))
-        self._rect(pixels, cx - 1, cy - 8, cx + 2, cy + 9, (255, 64, 64, 255))
-        return self.info, bytes(pixels)
-
-    def _rect(
-        self,
-        pixels: bytearray,
-        x0: int,
-        y0: int,
-        x1: int,
-        y1: int,
-        color: Tuple[int, int, int, int],
-    ) -> None:
-        width = self.info.width
-        height = self.info.height
-        left = max(0, x0)
-        right = min(width, x1)
-        if right <= left:
-            return
-        row = bytes(color) * (right - left)
-        for y in range(max(0, y0), min(height, y1)):
-            start = (y * width + left) * 4
-            pixels[start : start + len(row)] = row
-
-    def cursor(self) -> Tuple[int, int]:
-        with self.lock:
-            return self.cursor_x, self.cursor_y
-
-    def set_cursor_external(self, x: int, y: int) -> None:
-        with self.lock:
-            self.cursor_x = x
-            self.cursor_y = y
-
-    def _record(self, action: Dict[str, Any]) -> None:
-        with self.lock:
-            self.actions.append(action)
-
-    def move(self, x: int, y: int) -> None:
-        with self.lock:
-            self.cursor_x = x
-            self.cursor_y = y
-            self.actions.append({"type": "move", "x": x, "y": y})
-
-    def click(self, x: int, y: int, button: str, count: int) -> None:
-        path = self.move_path(x, y)
-        time.sleep(0.04 / self.speed_factor())
-        self._record(
-            {
-                "type": "click",
-                "x": x,
-                "y": y,
-                "button": button,
-                "count": count,
-                "path_points": len(path),
-            }
-        )
-
-    def mouse_down(self, button: str) -> None:
-        self._record({"type": "mouse_down", "button": button})
-
-    def mouse_up(self, button: str) -> None:
-        self._record({"type": "mouse_up", "button": button})
-
-    def drag(
-        self, start_x: int, start_y: int, end_x: int, end_y: int, button: str, steps: int
-    ) -> None:
-        self.move_path(start_x, start_y)
-        path = self.move_path(end_x, end_y, steps=steps)
-        self._record(
-            {
-                "type": "drag",
-                "start_x": start_x,
-                "start_y": start_y,
-                "end_x": end_x,
-                "end_y": end_y,
-                "button": button,
-                "steps": steps,
-                "path_points": len(path),
-            }
-        )
-
-    def scroll(self, x: int, y: int, delta_x: int, delta_y: int) -> None:
-        self.move_path(x, y)
-        self._record(
-            {"type": "scroll", "x": x, "y": y, "delta_x": delta_x, "delta_y": delta_y}
-        )
-
-    def type_text(self, text: str) -> None:
-        for char in text:
-            with self.lock:
-                self.typed += char
-            pause = 0.018 / max(0.2, self.typing_speed * self.speed_factor())
-            if char in " .,;:!?":
-                pause *= 2.2
-            time.sleep(pause)
-        self._record({"type": "type", "chars": len(text)})
-
-    def key(self, keys: Sequence[str]) -> None:
-        self._record({"type": "key", "keys": list(keys)})
-
-    def key_down(self, key: str) -> None:
-        self._record({"type": "key_down", "key": key})
-
-    def key_up(self, key: str) -> None:
-        self._record({"type": "key_up", "key": key})
-
-    def windows(self) -> List[Dict[str, Any]]:
-        return [
-            {
-                "title": "Phoenix Vision rehearsal window",
-                "left": 90,
-                "top": 80,
-                "right": 760,
-                "bottom": 520,
-                "visible": True,
-            }
-        ]
-
-    def elements(self) -> List[Dict[str, Any]]:
-        return [
-            {
-                "name": "Name field",
-                "control_type": "Edit",
-                "left": 130,
-                "top": 180,
-                "right": 520,
-                "bottom": 226,
-                "center_x": 325,
-                "center_y": 203,
-                "enabled": True,
-            },
-            {
-                "name": "Continue",
-                "control_type": "Button",
-                "left": 130,
-                "top": 260,
-                "right": 310,
-                "bottom": 316,
-                "center_x": 220,
-                "center_y": 288,
-                "enabled": True,
-            },
-            {
-                "name": "Cancel",
-                "control_type": "Button",
-                "left": 340,
-                "top": 260,
-                "right": 520,
-                "bottom": 316,
-                "center_x": 430,
-                "center_y": 288,
-                "enabled": True,
-            },
-        ]
-
-    def speak(self, text: str) -> None:
-        with self.lock:
-            self.spoken.append(text)
-            self.actions.append({"type": "speak", "chars": len(text)})
-
-    def listen(self, seconds: float) -> Dict[str, Any]:
-        self._record({"type": "listen", "seconds": seconds})
-        return {"text": self.mock_transcript, "confidence": 0.99, "seconds": seconds}
-
-    def listen_events(self, seconds: float, chunk_seconds: float = 2.5):
-        text = self.mock_transcript.strip()
-        words = text.split()
-        for index in range(1, len(words) + 1):
-            yield {
-                "event": "partial",
-                "text": " ".join(words[:index]),
-                "confidence": 0.99,
-                "time": utc_now(),
-            }
-        yield {
-            "event": "final",
-            "text": text,
-            "rolling_transcript": text,
-            "confidence": 0.99,
-            "time": utc_now(),
-        }
-
-    def active_window(self) -> Dict[str, Any]:
-        window = dict(self.windows()[0])
-        window["title"] = self.active_title
-        return window
-
-    def focus_window(self, title: str) -> Dict[str, Any]:
-        for window in self.windows():
-            if title.lower() in str(window["title"]).lower():
-                self.active_title = str(window["title"])
-                self._record({"type": "focus_window", "title": self.active_title})
-                return dict(window)
-        raise ValueError("window not found")
-
-    def window_action(self, title: str, action: str) -> Dict[str, Any]:
-        window = self.focus_window(title)
-        self._record({"type": "window_action", "title": window["title"], "action": action})
-        return {**window, "action": action}
-
-    def show_overlay(self, text: str, x: int, y: int, seconds: float) -> None:
-        with self.lock:
-            self.overlays.append({"text": text, "x": x, "y": y, "seconds": seconds})
-            self.actions.append({"type": "overlay", "chars": len(text), "x": x, "y": y})
-
-    def draw_overlay(self, shapes: Sequence[Dict[str, Any]], seconds: float) -> None:
-        with self.lock:
-            self.overlays.append({"shapes": list(shapes), "seconds": seconds})
-            self.actions.append({"type": "draw_overlay", "shapes": len(shapes)})
-
-    def clear_overlay(self) -> None:
-        with self.lock:
-            self.overlays.clear()
-            self.actions.append({"type": "clear_overlay"})
-
-    def clipboard_get(self) -> str:
-        return self.clipboard
-
-    def clipboard_set(self, text: str) -> None:
-        self.clipboard = text
-        self._record({"type": "clipboard_set", "chars": len(text)})
-
-    def launch_app(self, target: str) -> Dict[str, Any]:
-        self.launched.append(target)
-        self._record({"type": "launch_app", "target": target})
-        return {"target": target, "launched": True}
-
-    def stop_speaking(self) -> None:
-        self._record({"type": "stop_speaking"})
-
-    def release_all(self) -> None:
-        self._record({"type": "release_all"})
 
 
 KEY_CODES: Dict[str, int] = {
@@ -1879,7 +1533,9 @@ class BridgeState:
     visual_engine: Any = field(default_factory=lambda: VisualStreamEngine() if VisualStreamEngine else None)
     audio_engine: Any = field(default_factory=lambda: StreamedAudioEngine() if StreamedAudioEngine else None)
     browser_controller: Any = None
+    microphone_capture: Any = None
     concurrent_controller: Any = None
+    published_controller: Any = None
     browser_profile_dir: Optional[Path] = None
     lock: threading.RLock = field(default_factory=threading.RLock)
 
@@ -1933,6 +1589,10 @@ class BridgeState:
                 "armed",
                 {"minutes": minutes, "reason": self.armed_reason, "scope": scope, "full_takeover": self.full_takeover},
             )
+            controller = self.published_controller_or_none()
+            if controller is not None:
+                controller.arm(scope=scope, full_takeover=self.full_takeover, mode="guide" if scope in ("view", "voice") else "drive")
+                controller.heartbeat("bridge", "armed")
             return self.status()
 
     def disarm(self, reason: str) -> Dict[str, Any]:
@@ -1944,6 +1604,13 @@ class BridgeState:
             self.full_takeover = False
             self.backend.release_all()
             self.audit("disarmed", {"reason": reason[:300], "was_armed": was_armed})
+            if self.published_controller is not None and self.published_controller.armed:
+                self.published_controller.disarm(reason[:300] or "Disarmed")
+            if self.concurrent_controller is not None:
+                try:
+                    self.concurrent_controller.interrupt(reason[:300] or "disarmed")
+                except Exception:
+                    pass
             return self.status()
 
     def require_scope(self, allowed: Sequence[str]) -> None:
@@ -2030,43 +1697,56 @@ class BridgeState:
             yield event
         self.audit("voice_stream", {"seconds": seconds, "require_wake": require_wake})
 
-    def audio_token_events(
-        self,
-        seconds: float = 30,
-        require_wake: bool = False,
-    ):
-        sequence = 0
-        for event in self.voice_events(seconds=seconds, require_wake=require_wake):
-            level = float(event.get("level", 0))
-            text = str(event.get("text", ""))
-            if event.get("event") == "audio_level":
-                amplitude = max(0.0, min(1.0, level / 100))
-            elif text:
-                amplitude = 0.35
-            else:
-                amplitude = 0.0
-            frame_count = 5 if event.get("event") in ("partial", "final") else 1
-            for frame_index in range(frame_count):
-                samples = bytearray()
-                for sample_index in range(320):
-                    wave = math.sin(
-                        2
-                        * math.pi
-                        * (180 + frame_index * 35)
-                        * sample_index
-                        / 16000
-                    )
-                    value = int(max(-1, min(1, wave * amplitude)) * 32767)
-                    samples.extend(value.to_bytes(2, "little", signed=True))
-                for token in tokenize_pcm16(
-                    bytes(samples), start_sequence=sequence
-                ):
-                    token["source_event"] = event.get("event")
-                    if text:
-                        token["transcript"] = text
-                    yield token
-                    sequence += 1
-            yield {**event, "event": "transcript_" + str(event.get("event", "event"))}
+    def microphone_start(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("voice", "full"))
+        if self.audio_engine is None or MicrophoneCapture is None:
+            raise RuntimeError("microphone capture unavailable in this build")
+        if self.settings.get("voice_muted"):
+            raise PermissionError("microphone listening is muted")
+        if payload.get("host_capabilities"):
+            self.audio_engine.set_host_capabilities(dict(payload["host_capabilities"]))
+        if self.microphone_capture is None:
+            self.microphone_capture = MicrophoneCapture(
+                self.audio_engine,
+                device=payload.get("device"),
+                sample_rate=int(payload.get("sample_rate", 16000)),
+                channels=int(payload.get("channels", 1)),
+            )
+        result = self.microphone_capture.start()
+        self.audit("microphone_start", {"device": str(payload.get("device", "default"))})
+        return {"ok": True, "microphone": result, "audio_stream": self.audio_engine.state()}
+
+    def microphone_stop(self) -> Dict[str, Any]:
+        if self.microphone_capture is None:
+            return {"ok": True, "microphone": {"running": False}}
+        return {"ok": True, "microphone": self.microphone_capture.stop()}
+
+    def microphone_state(self) -> Dict[str, Any]:
+        capture = self.microphone_capture.state() if self.microphone_capture else {"running": False}
+        return {"ok": True, "microphone": capture,
+                "audio_stream": self.audio_engine.state() if self.audio_engine else None}
+
+    def audio_interface_negotiate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("voice", "full"))
+        if self.audio_engine is None:
+            raise RuntimeError("audio stream engine unavailable")
+        return {"ok": True, "interface": self.audio_engine.set_host_capabilities(payload)}
+
+    def playback_enqueue(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("voice", "full"))
+        if self.audio_engine is None:
+            raise RuntimeError("audio stream engine unavailable")
+        raw = base64.b64decode(str(payload.get("pcm_base64", "")), validate=True)
+        if not raw or len(raw) > 1024 * 1024:
+            raise ValueError("playback PCM chunk must be present and no more than 1 MB")
+        chunk = self.audio_engine.playback.enqueue(raw, int(payload.get("sample_rate", 16000)))
+        return {"ok": True, "chunk": chunk, "playback": self.audio_engine.playback.state()}
+
+    def playback_flush(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if self.audio_engine is None:
+            raise RuntimeError("audio stream engine unavailable")
+        self.backend.stop_speaking()
+        return {"ok": True, "flush": self.audio_engine.playback.flush(str(payload.get("reason", "barge in"))[:200])}
 
     def update_settings(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(payload, dict):
@@ -2353,7 +2033,7 @@ class BridgeState:
             "desktop_library": type(self.backend).__name__,
             "transport": {
                 "screen": "continuous multipart JPEG plus tile delta",
-                "voice": "continuous NDJSON transcript and audio tokens",
+                "voice": "real microphone PCM, acoustic features for voice activity, incremental transcripts, Agent Audio Interface to Muse",
                 "control": "authenticated JSON actions with elapsed time",
                 "browser": "Playwright through Edge or Chrome",
                 "desktop": "PyAutoGUI when available, native Windows fallback",
@@ -2362,6 +2042,7 @@ class BridgeState:
             "visual_stream": self.visual_engine.state() if self.visual_engine else None,
             "audio_stream": self.audio_engine.state() if self.audio_engine else None,
             "concurrent_runtime": self.concurrent_state(start=False),
+            "published_controller": self.published_state(),
         }
 
 
@@ -2496,6 +2177,169 @@ class BridgeState:
             result = controller.interrupt(str(payload.get("reason", "interrupt")))
         self.audit("concurrent_interrupt", {"barge_in": bool(payload.get("barge_in"))})
         return {**result, "concurrent_runtime": controller.state()}
+
+    def _published_executor(self, action: Any) -> Dict[str, Any]:
+        # Direct desktop execution through the same guarded perform path
+        # as every bridge action. No terminal path is involved.
+        payload = dict(action.payload or {})
+        payload.pop("label", None)
+        payload.pop("correction_attempt", None)
+        nested = payload.pop("action", None)
+        if isinstance(nested, dict):
+            return self.perform(dict(nested))
+        if payload.get("type"):
+            return self.perform(payload)
+        kind = str(action.kind).lower().strip()
+        if kind == "observe":
+            return {"ok": True, "observed": self._published_observer()}
+        if kind == "launch":
+            app = str(payload.pop("app", "") or payload.pop("name", "") or action.name).strip()
+            return self.perform({"type": "launch_app", "name": app, **payload})
+        if kind == "point" and ("x" not in payload or "y" not in payload):
+            return {"ok": True, "pointed": action.name}
+        return self.perform({"type": kind, **payload})
+
+    def _published_observer(self) -> List[str]:
+        try:
+            return [str(item.get("name", "")) for item in self.backend.elements() if item.get("name")]
+        except Exception:
+            return []
+
+    def published_controller_or_none(self) -> Any:
+        if PersistentController is None:
+            return None
+        if self.published_controller is None:
+            if self.audit_path:
+                state_path = self.audit_path.parent / "controller_state.json"
+            else:
+                import tempfile
+                state_path = Path(tempfile.gettempdir()) / "phoenixvision_controller_state.json"
+            self.published_controller = PersistentController(
+                state_path,
+                executor=self._published_executor,
+                observer=self._published_observer,
+                frame_age_limit_ms=float(self.settings.get("max_frame_age_ms", 750)),
+            )
+        return self.published_controller
+
+    def _sync_published_arm(self, controller: Any) -> None:
+        armed = self.refresh_armed()
+        if armed and not controller.armed:
+            controller.arm(scope=self.armed_scope, full_takeover=self.full_takeover, mode="guide" if self.armed_scope in ("view", "voice") else "drive")
+        elif not armed and controller.armed:
+            controller.disarm("Bridge session is not armed")
+        controller.heartbeat("bridge", "armed" if armed else "disarmed")
+        if self.visual_engine is not None:
+            controller.heartbeat("visual stream", "live")
+        if self.audio_engine is not None:
+            controller.heartbeat("audio stream", "live")
+        controller.heartbeat("action executor", "ready")
+
+    def published_state(self) -> Dict[str, Any]:
+        controller = self.published_controller_or_none()
+        if controller is None:
+            return {"ok": False, "version": VERSION, "error": "published controller unavailable"}
+        self._sync_published_arm(controller)
+        snapshot = controller.snapshot()
+        snapshot["ok"] = True
+        snapshot["version"] = VERSION
+        return snapshot
+
+    def published_tray(self) -> Dict[str, Any]:
+        controller = self.published_controller_or_none()
+        if controller is None:
+            return {"ok": False, "version": VERSION, "error": "published controller unavailable"}
+        self._sync_published_arm(controller)
+        tray = controller.tray_payload()
+        tray["ok"] = True
+        tray["version"] = VERSION
+        return tray
+
+    def published_instruction(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("voice", "control", "full"))
+        controller = self.published_controller_or_none()
+        if controller is None:
+            raise RuntimeError("published controller unavailable")
+        self._sync_published_arm(controller)
+        text = str(payload.get("text", "")).strip()
+        if not text:
+            raise ValueError("instruction text is required")
+        result = controller.instruction(text)
+        lowered = text.lower()
+        if lowered in {"stop", "cancel", "phoenix stop", "stop phoenix"} or lowered.startswith("stop "):
+            self.backend.stop_speaking()
+            self.disarm("voice stop phrase")
+        self.audit("controller_instruction", {"chars": len(text)})
+        return {**result, "published_controller": self.published_state()}
+
+    def published_action(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("control", "full"))
+        controller = self.published_controller_or_none()
+        if controller is None:
+            raise RuntimeError("published controller unavailable")
+        self._sync_published_arm(controller)
+        name = str(payload.get("name", "")).strip()
+        kind = str(payload.get("kind", "")).strip().lower()
+        allowed = {"click", "type", "key", "drag", "move", "scroll", "hover", "point", "observe", "launch", "click_element", "focus_window", "insert_text", "browser"}
+        if not name:
+            raise ValueError("controller action needs a name")
+        if kind not in allowed:
+            raise ValueError("controller action kind is not supported: " + kind)
+        action_payload = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
+        controller.schedule(name, kind, priority=str(payload.get("priority", "user")), payload=dict(action_payload), expect=str(payload["expect"]) if payload.get("expect") else None)
+        frame_age = float(payload.get("frame_age_ms", self.stream_stats.get("last_frame_age_ms", 0) or 0))
+        results: List[Dict[str, Any]] = []
+        if payload.get("run", True):
+            results = controller.drain(frame_age_ms=frame_age)
+        self.audit("controller_action", {"name": name[:120], "kind": kind, "ran": bool(results)})
+        ok = all(bool(item.get("ok", True)) for item in results) if results else True
+        return {"ok": ok, "results": results, "published_controller": self.published_state()}
+
+    def published_interrupt(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        self.require_scope(("voice", "control", "full"))
+        payload = payload or {}
+        controller = self.published_controller_or_none()
+        if controller is None:
+            return {"ok": True, "interrupted": False}
+        reason = str(payload.get("reason", "Interrupted"))[:300]
+        if payload.get("barge_in"):
+            self.backend.stop_speaking()
+        if payload.get("disarm"):
+            result = controller.disarm(reason)
+            self.disarm(reason)
+        else:
+            result = controller.interrupt(reason)
+        self.audit("controller_interrupt", {"disarm": bool(payload.get("disarm")), "barge_in": bool(payload.get("barge_in"))})
+        return {**result, "published_controller": self.published_state()}
+
+    def published_heartbeat(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("view", "voice", "control", "full"))
+        controller = self.published_controller_or_none()
+        if controller is None:
+            raise RuntimeError("published controller unavailable")
+        worker = str(payload.get("worker", "")).strip()
+        if not worker:
+            raise ValueError("heartbeat worker is required")
+        controller.heartbeat(worker[:80], str(payload.get("detail", ""))[:200])
+        return {"ok": True, "published_controller": self.published_state()}
+
+    def published_update_check(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if check_for_update is None:
+            return {"ok": False, "current": VERSION, "error": "update check unavailable", "update_available": False}
+        payload = payload or {}
+        manifest = payload.get("manifest")
+        if isinstance(manifest, dict):
+            return check_for_update(current=VERSION, fetcher=lambda url: dict(manifest))
+        return check_for_update(current=VERSION)
+
+    def published_relay_health(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if relay_health is None:
+            return {"ok": False, "error": "relay health unavailable"}
+        payload = payload or {}
+        detail = payload.get("detail")
+        if isinstance(detail, dict):
+            return relay_health(fetcher=lambda url: dict(detail))
+        return relay_health()
 
     def _privacy_rectangles(self, info: ScreenInfo) -> List[Dict[str, int]]:
         rectangles = list(self.privacy_zones)
@@ -3877,29 +3721,16 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                             self.wfile.flush()
                         except (BrokenPipeError, ConnectionResetError):
                             break
-                elif parsed.path == "/audio_tokens":
-                    query = urllib.parse.parse_qs(parsed.query)
-                    seconds = float(query.get("seconds", ["30"])[0])
-                    require_wake = query.get("require_wake", ["0"])[0] == "1"
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/x-ndjson")
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("Connection", "close")
-                    self.end_headers()
-                    for event in state.audio_token_events(
-                        seconds=seconds, require_wake=require_wake
-                    ):
-                        try:
-                            self.wfile.write(
-                                (json.dumps(event) + "\n").encode("utf-8")
-                            )
-                            self.wfile.flush()
-                        except (BrokenPipeError, ConnectionResetError):
-                            break
+                elif parsed.path == "/microphone_state":
+                    self._send_json(200, state.microphone_state())
                 elif parsed.path == "/visual_state":
                     self._send_json(200, state.visual_state())
                 elif parsed.path == "/concurrent_state":
                     self._send_json(200, {"ok": True, "concurrent_runtime": state.concurrent_state(start=False)})
+                elif parsed.path == "/controller_state":
+                    self._send_json(200, {"ok": True, "published_controller": state.published_state()})
+                elif parsed.path == "/controller/tray":
+                    self._send_json(200, {"ok": True, "tray": state.published_tray()})
                 elif parsed.path == "/temporal":
                     self._send_json(200, {"ok": True, "temporal": state.visual_engine.temporal.state() if state.visual_engine else None})
                 elif parsed.path in ("/visual_stream", "/audio_stream"):
@@ -4051,6 +3882,18 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                     result = state.concurrent_action(payload)
                 elif parsed.path == "/concurrent/interrupt":
                     result = state.concurrent_interrupt(payload)
+                elif parsed.path == "/controller/instruction":
+                    result = state.published_instruction(payload)
+                elif parsed.path == "/controller/action":
+                    result = state.published_action(payload)
+                elif parsed.path == "/controller/interrupt":
+                    result = state.published_interrupt(payload)
+                elif parsed.path == "/controller/heartbeat":
+                    result = state.published_heartbeat(payload)
+                elif parsed.path == "/controller/update_check":
+                    result = state.published_update_check(payload)
+                elif parsed.path == "/controller/relay_health":
+                    result = state.published_relay_health(payload)
                 elif parsed.path == "/clear_overlay":
                     state.backend.clear_overlay()
                     result = {"ok": True, "cleared": True}
@@ -4079,20 +3922,45 @@ def read_token(token: Optional[str], token_file: Optional[str]) -> str:
     raise ValueError("a token, token file, or PHOENIXVISION_TOKEN is required")
 
 
-def serve(args: argparse.Namespace) -> int:
-    if args.backend == "mock":
-        backend: Backend = MockBackend()
-    elif args.backend == "windows":
-        backend = WindowsBackend()
-    elif args.backend == "pyautogui":
-        backend = PyAutoGuiBackend()
-    elif os.name == "nt":
+def choose_backend(name: str) -> Backend:
+    """Return a real desktop backend or fail with the exact reason.
+
+    There is no mock, demo, rehearsal, or fake backend in the shipped
+    product. Windows auto mode tries the real PyAutoGui backend first and
+    falls back to the real native Windows backend. Any other platform, or
+    a backend that cannot start, is an honest error. Test doubles live
+    under tests only and can never be selected here.
+    """
+    if name == "windows":
+        return WindowsBackend()
+    if name == "pyautogui":
+        return PyAutoGuiBackend()
+    if name != "auto":
+        raise ValueError(
+            "unknown backend " + repr(name) + ". Use auto, windows, or pyautogui. "
+            "No mock or demo backend exists in Phoenix Vision."
+        )
+    if os.name != "nt":
+        raise RuntimeError(
+            "Phoenix Vision needs a real Windows desktop. This machine is not "
+            "Windows, so no desktop backend can start. Nothing was simulated."
+        )
+    try:
+        return PyAutoGuiBackend()
+    except Exception as pyautogui_error:
         try:
-            backend = PyAutoGuiBackend()
-        except Exception:
-            backend = WindowsBackend()
-    else:
-        backend = MockBackend()
+            return WindowsBackend()
+        except Exception as windows_error:
+            raise RuntimeError(
+                "Real desktop backends could not start. PyAutoGui: "
+                + str(pyautogui_error)
+                + ". Native Windows: "
+                + str(windows_error)
+            ) from windows_error
+
+
+def serve(args: argparse.Namespace) -> int:
+    backend = choose_backend(args.backend)
     token = read_token(args.token, args.token_file)
     audit_path = Path(args.audit).expanduser() if args.audit else None
     stop_path = Path(args.stop_file).expanduser() if args.stop_file else None
@@ -4255,21 +4123,14 @@ class Client:
                 if line:
                     yield json.loads(line.decode("utf-8"))
 
-    def audio_tokens(self, seconds: float = 30, require_wake: bool = False):
-        query = urllib.parse.urlencode(
-            {"seconds": seconds, "require_wake": 1 if require_wake else 0}
-        )
-        request = urllib.request.Request(
-            self.base_url + "/audio_tokens?" + query,
-            headers={"Authorization": "Bearer " + self.token},
-            method="GET",
-        )
-        with urllib.request.urlopen(request, timeout=max(30, seconds + 10)) as response:
-            for line in response:
-                line = line.strip()
-                if line:
-                    yield json.loads(line.decode("utf-8"))
+    def microphone_state(self):
+        return self.json("GET", "/microphone_state")
 
+    def microphone_start(self, payload=None):
+        return self.json("POST", "/microphone/start", payload or {})
+
+    def microphone_stop(self):
+        return self.json("POST", "/microphone/stop", {})
 
     def ndjson_events(self, path: str, seconds: float = 10):
         request = urllib.request.Request(
@@ -4311,6 +4172,24 @@ class Client:
 
     def concurrent_interrupt(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         return self.json("POST", "/concurrent/interrupt", payload or {})
+
+    def controller_state(self) -> Dict[str, Any]:
+        return self.json("GET", "/controller_state")
+
+    def controller_tray(self) -> Dict[str, Any]:
+        return self.json("GET", "/controller/tray")
+
+    def controller_instruction(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self.json("POST", "/controller/instruction", payload)
+
+    def controller_action(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self.json("POST", "/controller/action", payload)
+
+    def controller_interrupt(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return self.json("POST", "/controller/interrupt", payload or {})
+
+    def controller_update_check(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return self.json("POST", "/controller/update_check", payload or {})
 
 
 def annotate_frame(path: Path, grid: int) -> None:
@@ -4515,7 +4394,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="mode", required=True)
 
     serve_parser = subparsers.add_parser("serve")
-    serve_parser.add_argument("--backend", choices=("auto", "mock", "windows", "pyautogui"), default="auto")
+    serve_parser.add_argument("--backend", choices=("auto", "windows", "pyautogui"), default="auto", help="real desktop backend only, auto tries PyAutoGui then native Windows")
     serve_parser.add_argument("--host", action="append", default=[])
     serve_parser.add_argument("--port", type=int, default=8765)
     serve_parser.add_argument("--token")

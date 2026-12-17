@@ -10,6 +10,7 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parents[1] / "engine"
 sys.path.insert(0, str(APP_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from phoenixruntime import (  # noqa: E402
     PhoenixRuntime,
@@ -17,14 +18,14 @@ from phoenixruntime import (  # noqa: E402
     detect_screen_instructions,
 )
 from phoenixbrowser import BrowserController  # noqa: E402
+from mock_backend import MockBackend  # noqa: E402
+from phoenixaudio import acoustic_features_pcm16  # noqa: E402
 from phoenixvision import (  # noqa: E402
     BridgeState,
     Client,
-    MockBackend,
     PyAutoGuiBackend,
     encode_png_rgba,
     make_handler,
-    tokenize_pcm16,
 )
 
 
@@ -756,7 +757,7 @@ class PhoenixVisionTests(unittest.TestCase):
         region_info, _rgba = backend.screenshot_region_rgba(100, 100, 300, 200)
         self.assertEqual(region_info.origin_x, 100)
 
-    def test_tile_delta_audio_tokens_planner_and_browser_events(self):
+    def test_tile_delta_acoustic_features_planner_and_browser_events(self):
         self.client.json(
             "POST", "/arm", {"minutes": 5, "reason": "version 3 test", "scope": "full"}
         )
@@ -770,11 +771,13 @@ class PhoenixVisionTests(unittest.TestCase):
         for index in range(3200):
             value = int(12000 * ((index % 40) / 40 - 0.5))
             pcm.extend(value.to_bytes(2, "little", signed=True))
-        tokens = tokenize_pcm16(bytes(pcm))
-        self.assertEqual(len(tokens), 10)
-        self.assertIn("token", tokens[0])
-        audio = runtime.audio_tokens(seconds=2)
-        self.assertGreater(audio["token_count"], 0)
+        features = acoustic_features_pcm16(bytes(pcm))
+        self.assertEqual(len(features), 10)
+        self.assertIn("feature_id", features[0])
+        self.assertFalse(features[0]["learned_speech_token"])
+        audio = runtime.audio_stream_summary(seconds=2)
+        self.assertGreater(audio["transcript_events"], 0)
+        self.assertFalse(audio["acoustic_features_are_speech_tokens"])
         intent = runtime.parse_voice_intent("Phoenix click Continue", partial=True)
         self.assertEqual(intent["intent"], "click")
         self.assertFalse(intent["ready"])

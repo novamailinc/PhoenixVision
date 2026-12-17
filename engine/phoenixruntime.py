@@ -654,29 +654,25 @@ class PhoenixRuntime:
     def calibration(self) -> Dict[str, Any]:
         return self.client.json("POST", "/calibration", {})
 
-    def audio_tokens(
+    def audio_stream_summary(
         self, seconds: float = 30, require_wake: bool = False
     ) -> Dict[str, Any]:
+        """Summarize real audio stream events. Acoustic features are
+        handcrafted timing and voice activity values, not speech tokens.
+        Muse, the host agent, understands speech from PCM or transcripts."""
         events = list(
-            self.client.audio_tokens(seconds=seconds, require_wake=require_wake)
+            self.client.audio_stream_events(seconds=seconds, require_wake=require_wake)
         )
-        tokens = [event for event in events if event.get("event") == "audio_token"]
-        transcripts = [
-            event
-            for event in events
-            if str(event.get("event", "")).startswith("transcript_")
-        ]
-        result = {
-            "ok": True,
-            "events": events,
-            "token_count": len(tokens),
-            "voice_active_tokens": sum(1 for token in tokens if token.get("voice_active")),
-            "transcript_events": len(transcripts),
-        }
-        self.record(
-            "audio_tokens",
-            {"tokens": len(tokens), "transcripts": len(transcripts)},
-        )
+        features = [e for e in events if e.get("event") == "acoustic_feature"]
+        chunks = [e for e in events if e.get("event") == "pcm_chunk"]
+        transcripts = [e for e in events if e.get("event") in ("partial", "final")]
+        result = {"ok": True, "events": events, "pcm_chunks": len(chunks),
+                  "acoustic_features": len(features),
+                  "voice_active_features": sum(1 for e in features if e.get("voice_active")),
+                  "transcript_events": len(transcripts),
+                  "acoustic_features_are_speech_tokens": False}
+        self.record("audio_stream", {"pcm_chunks": len(chunks),
+                    "acoustic_features": len(features), "transcripts": len(transcripts)})
         return result
 
     def voice_stream(
@@ -907,7 +903,7 @@ def main() -> int:
     tile = subparsers.add_parser("tile-stream")
     tile.add_argument("--rounds", type=int, default=5)
     tile.add_argument("--out", default="tile.jpg")
-    audio = subparsers.add_parser("audio-tokens")
+    audio = subparsers.add_parser("audio-stream")
     audio.add_argument("--seconds", type=float, default=30)
     audio.add_argument("--require-wake", action="store_true")
     plan = subparsers.add_parser("plan")
@@ -981,8 +977,8 @@ def main() -> int:
                 result = runtime.tile_stream(
                     rounds=args.rounds, out=Path(args.out).expanduser()
                 )
-            elif args.command == "audio-tokens":
-                result = runtime.audio_tokens(
+            elif args.command == "audio-stream":
+                result = runtime.audio_stream_summary(
                     seconds=args.seconds, require_wake=args.require_wake
                 )
             elif args.command == "plan":

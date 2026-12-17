@@ -20,7 +20,7 @@ PyAutoGUI visible mouse, keyboard, pixel checks, region capture, and template lo
 Native Windows fallback control.
 Windows interface element targeting with foreground window scan.
 Playwright browser control through Chrome.
-Continuous voice transcript events and streaming audio tokens.
+Continuous voice transcript events, real microphone PCM streaming, and an Agent Audio Interface to Muse.
 Partial speech preparation and final speech execution.
 Full takeover mode after Zenas gives full access.
 Maximum accuracy target verification and calibration.
@@ -48,7 +48,7 @@ Upstream sample code kept in this repository remains under its MIT license in LI
 
 Continuous architecture
 
-Phoenix Vision uses four overlapping lanes: live visual stream, live audio stream, agent perception and reasoning, and computer actions. Visual frames and audio tokens keep flowing while actions run. Perception consumes the latest visual and audio state without waiting for a complete screenshot action cycle. Actions execute from their own queue while streaming continues.
+Phoenix Vision uses four overlapping lanes: live visual stream, live audio stream, agent perception and reasoning, and computer actions. Visual frames and audio chunks keep flowing while actions run. Perception consumes the latest visual and audio state without waiting for a complete screenshot action cycle. Actions execute from their own queue while streaming continues.
 
 Version 4.1.0 continuous sight and streamed voice
 
@@ -58,13 +58,13 @@ High resolution crops on demand. General context stays small. When a small contr
 
 Temporal understanding. Marking an action records the before frame. Changing frames after the mark are transition. The first settled frame is result. The runtime can tell a button before a click from the change the click caused and from the settled interface.
 
-Streamed audio. Microphone chunks become audio tokens with voice activity marks while speech is still arriving. Partial transcripts feed incremental intent extraction from the stable prefix. Early plans form before the sentence ends, so open my browser can be ready while go to GitHub find my repository is still being spoken. Barge in stops spoken output. A direction change cancels and supersedes the forming plan immediately. Wake phrases and mute are enforced in the audio engine.
+Streamed audio. Real microphone PCM is captured with timestamps, chunked at 16 kHz mono, marked by voice activity, buffered with backpressure, and delivered incrementally through the Agent Audio Interface in a format the host agent supports: direct PCM stream, incremental transcripts, or a host declared audio token format through an adapter. Phoenix Vision is not an AI model. Muse understands speech, reasons, and decides. Handcrafted energy, pitch, and crossing values are acoustic features for voice activity and timing only, never learned speech tokens. Persistent capture supports device selection and recovery after disconnection. Streaming playback carries agent speech with echo cancellation against the playback reference and immediate flush on barge in. Partial transcripts feed incremental intent extraction from the stable prefix. Early plans form before the sentence ends, so open my browser can be ready while go to GitHub find my repository is still being spoken. Barge in stops spoken output. A direction change cancels and supersedes the forming plan immediately. Wake phrases and mute are enforced in the audio engine.
 
 Safe gating by mode. Dry run and guide never execute. Background and drive execute reversible early steps only. Risky steps wait for final speech outside full takeover. Full takeover executes the voice command as given once Zenas arms it. Stop and cancel phrases always win.
 
 New endpoints. Visual state, visual stream, visual crop, temporal mark, audio stream, intent feed and plan cancel sit beside the existing stream, voice, frame, browser and action endpoints. Playwright, PyAutoGUI, visible mouse, real typing, companion cursor and relay integration remain in place.
 
-Proof. Run proof_stream_audio.py for rehearsal numbers covering frame counts, deduplication, bytes saved, frame age, temporal phases, crop, audio tokens, partial intent, early plans, cancellation and barge in. No PC install or PC test runs until Zenas gives the go.
+Proof. Run tests/proof_stream_audio.py for rehearsal numbers covering frame counts, deduplication, bytes saved, frame age, temporal phases, crop, acoustic features, partial intent, early plans, cancellation and barge in. No PC install or PC test runs until Zenas gives the go.
 
 Version 4.2.0 concurrent model and execution
 
@@ -80,4 +80,24 @@ Direct desktop interaction stays in place. Visible mouse movement, real typing, 
 
 New endpoints cover concurrent state, start, stop, instruction, action and interrupt. State reports worker health, queue depth, stale frames discarded, maximum frame age, action latency, safety decisions and verification results. Runtime state persists locally in compact form.
 
-Proof. Run proof_concurrent.py for the rehearsal scenario. It hears an instruction while speech continues, starts Photoshop before the sentence ends, observes loading and controls, moves and clicks, observes the result during operation, corrects a wrong tool mistake, accepts the next instruction while busy, cancels on barge in, and measures queue depth, stale discard, frame age, action latency and verification. No PC install or PC test runs until Zenas gives the go.
+Proof. Run tests/proof_concurrent.py for the rehearsal scenario. It hears an instruction while speech continues, starts Photoshop before the sentence ends, observes loading and controls, moves and clicks, observes the result during operation, corrects a wrong tool mistake, accepts the next instruction while busy, cancels on barge in, and measures queue depth, stale discard, frame age, action latency and verification. No PC install or PC test runs until Zenas gives the go.
+
+Version 4.3.0
+
+Real backend only. The shipped Windows path contains no mock, demo, rehearsal, or fake backend. Auto mode tries the real PyAutoGui backend first, then the real native Windows backend. If neither can start, Phoenix Vision stops with the exact reason and simulates nothing. Test doubles live under tests only, are excluded from the install package, and can never be selected in the product.
+
+Phoenix Vision is now a published interaction agent with direct desktop interaction, not terminal interaction. The normal path is the desktop shortcut, the Phoenix Vision window, the tray icon and the companion cursor. A double click launcher opens the product with no terminal window. Terminal use stays for developer diagnostics, repair and proof runs.
+
+A lightweight persistent controller now sits inside the engine and works with the continuous visual stream, the streamed audio engine and the concurrent runtime. It keeps worker heartbeat, companion cursor state, mode, generation, last instruction, last result and responsive metrics in compact saved state. Settings and metrics persist across restart. Armed control and full takeover never survive restart, so Phoenix Vision always starts disarmed after a crash or reboot and Zenas arms it again.
+
+Actions are scheduled by priority. Stop work comes first, correction work comes next, user work follows and background work runs last. Voice stop, barge in, direction change, tray emergency stop and the Phoenix Vision window emergency stop interrupt immediately. Queued work from an older generation is dropped, and an action that was already running is marked interrupted with no correction queued after it.
+
+Direct desktop interaction runs through the same guarded action path as the bridge. Visible mouse movement, real clicking, dragging, scrolling, real keyboard typing, key presses, element targeting, window focus, application launch and Playwright browser control all pass the armed session check, the scope check, the stale sight check and the risk check. Guide mode and dry run hold desktop actions. Sight that is too old cannot drive a precise click, typing, key or drag action.
+
+Verification uses continuous observation. Each scheduled action can name the expected visible label. After execution the controller checks the visible interface labels, records pass or fail, and queues a bounded correction when the expected state is missing. Metrics report action latency, frame age and interrupt time with average, median, ninety fifth percentile and maximum values, plus counters for scheduled, executed, dropped and refused work.
+
+The tray icon now opens Phoenix Vision, gives full access, sends emergency stop, checks for updates and quits, beside the existing start, stop and folder actions. Its tooltip follows the companion cursor state from the controller. The Phoenix Vision window emergency stop and update check use the same controller endpoints. Update checking reads the published version file and reports whether a newer version exists. Installing an update always needs consent, and nothing updates silently while control is armed. Relay health reports latency and detail.
+
+New endpoints cover controller state, tray state, instruction, action, interrupt, heartbeat, update check and relay health. Bridge status now includes the published controller snapshot beside the concurrent runtime state. Arming and disarming the bridge keeps the controller, the concurrent runtime and the tray in the same state.
+
+Proof. Run tests/proof_published.py for the rehearsal scenario. It arms full takeover in rehearsal, hears an instruction, schedules launch, click and background work by priority, verifies visible labels, corrects a wrong result, interrupts queued work on barge in, saves a result, restarts disarmed with the last instruction kept, and measures latency, frame age, interrupt time, tray state, update check and relay health. Read USER_GUIDE.md for plain use and RELEASE_NOTES_4_3_0.md for the release summary. No computer install or computer test runs until Zenas gives the go.

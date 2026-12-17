@@ -10,6 +10,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "engine"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from phoenixstream import (
     AdaptiveController,
@@ -28,9 +29,10 @@ from phoenixaudio import (
     StreamedAudioEngine,
     VoiceActivityDetector,
     stable_prefix,
-    tokenize_pcm16,
+    acoustic_features_pcm16,
 )
-from phoenixvision import BridgeState, MockBackend, make_handler
+from phoenixvision import BridgeState, make_handler
+from mock_backend import MockBackend
 
 
 def solid(width, height, rgba):
@@ -149,11 +151,11 @@ class AudioStreamTests(unittest.TestCase):
         self.assertEqual(vad.feed(0.001)["event"], "")
         self.assertEqual(vad.feed(0.001)["event"], "speech_end")
 
-    def test_audio_tokens_stream_with_voice_marks(self):
-        tokens = tokenize_pcm16(pcm_tone(0.2))
-        self.assertGreaterEqual(len(tokens), 9)
-        self.assertTrue(any(token["voice_active"] for token in tokens))
-        self.assertEqual(tokens[1]["sequence"], 1)
+    def test_acoustic_features_stream_with_voice_marks(self):
+        features = acoustic_features_pcm16(pcm_tone(0.2))
+        self.assertGreaterEqual(len(features), 9)
+        self.assertTrue(any(feature["voice_active"] for feature in features))
+        self.assertEqual(features[1]["sequence"], 1)
 
     def test_stable_prefix_survives_revision(self):
         self.assertEqual(stable_prefix("open my browser go", "open my browser go to github"), "open my browser go")

@@ -1,0 +1,217 @@
+{
+  "ok": true,
+  "version": "4.3.0",
+  "rehearsal_only": true,
+  "pc_install_or_test": false,
+  "instruction": {
+    "ok": true,
+    "instruction": "Open Photoshop, select the image, remove the background",
+    "generation": 0
+  },
+  "executed": [
+    "Open Photoshop",
+    "Select subject",
+    "Remove background",
+    "Remove background",
+    "Background tidy",
+    "Save transparent image"
+  ],
+  "results": [
+    {
+      "action": "Open Photoshop",
+      "kind": "launch",
+      "ok": true,
+      "verified": null,
+      "correction_queued": null,
+      "latency_ms": 0.003,
+      "result": {
+        "ok": true
+      },
+      "queue_depth": 3
+    },
+    {
+      "action": "Select subject",
+      "kind": "click",
+      "ok": true,
+      "verified": true,
+      "correction_queued": null,
+      "latency_ms": 0.003,
+      "result": {
+        "ok": true
+      },
+      "queue_depth": 2
+    },
+    {
+      "action": "Remove background",
+      "kind": "click",
+      "ok": false,
+      "verified": false,
+      "correction_queued": "Remove background",
+      "latency_ms": 0.003,
+      "result": {
+        "ok": true
+      },
+      "queue_depth": 2
+    },
+    {
+      "action": "Remove background",
+      "kind": "click",
+      "ok": true,
+      "verified": true,
+      "correction_queued": null,
+      "latency_ms": 0.003,
+      "result": {
+        "ok": true
+      },
+      "queue_depth": 1
+    },
+    {
+      "action": "Background tidy",
+      "kind": "observe",
+      "ok": true,
+      "verified": null,
+      "correction_queued": null,
+      "latency_ms": 0.001,
+      "result": {
+        "ok": true
+      },
+      "queue_depth": 0
+    },
+    {
+      "action": "Save transparent image",
+      "kind": "key",
+      "ok": true,
+      "verified": true,
+      "correction_queued": null,
+      "latency_ms": 0.002,
+      "result": {
+        "ok": true
+      },
+      "queue_depth": 0
+    }
+  ],
+  "labels": [
+    "Photoshop Loading",
+    "Subject Selected",
+    "Transparent Layer",
+    "Saved"
+  ],
+  "interrupt": {
+    "ok": true,
+    "reason": "Barge in changed direction",
+    "dropped": 1,
+    "generation": 1,
+    "armed": true
+  },
+  "metrics": {
+    "action_latency": {
+      "count": 6,
+      "average_ms": 0.003,
+      "p50_ms": 0.003,
+      "p95_ms": 0.003,
+      "maximum_ms": 0.003
+    },
+    "frame_age": {
+      "count": 6,
+      "average_ms": 40.833,
+      "p50_ms": 42.0,
+      "p95_ms": 42.0,
+      "maximum_ms": 42.0
+    },
+    "interrupt": {
+      "count": 1,
+      "average_ms": 0.006,
+      "p50_ms": 0.006,
+      "p95_ms": 0.006,
+      "maximum_ms": 0.006
+    },
+    "counters": {
+      "actions_scheduled": 7,
+      "actions_executed": 6,
+      "verifications_passed": 3,
+      "verifications_failed": 1,
+      "interrupts": 1,
+      "actions_dropped_on_interrupt": 1
+    }
+  },
+  "tray": {
+    "title": "Phoenix Vision",
+    "state": "armed",
+    "tooltip": "Phoenix Vision armed. Save transparent image",
+    "cursor": {
+      "state": "done",
+      "x": 760,
+      "y": 300,
+      "label": "Save transparent image",
+      "changed_at": 1797481433.9384363
+    },
+    "menu": [
+      "Open Phoenix Vision",
+      "Give full access",
+      "Emergency stop",
+      "Check for updates",
+      "Quit Phoenix Vision"
+    ],
+    "health": {
+      "ok": true,
+      "version": "4.3.0",
+      "uptime_seconds": 0.003,
+      "armed": true,
+      "armed_scope": "full",
+      "mode": "drive",
+      "generation": 1,
+      "queue_depth": 0,
+      "workers": {
+        "visual stream": {
+          "age_seconds": 0.003,
+          "detail": "live",
+          "alive": true
+        },
+        "audio stream": {
+          "age_seconds": 0.003,
+          "detail": "live",
+          "alive": true
+        },
+        "action executor": {
+          "age_seconds": 0.003,
+          "detail": "ready",
+          "alive": true
+        }
+      },
+      "cursor": {
+        "state": "done",
+        "x": 760,
+        "y": 300,
+        "label": "Save transparent image",
+        "changed_at": 1797481433.9384363
+      },
+      "recovered": false,
+      "recovery_note": ""
+    }
+  },
+  "restart": {
+    "recovered": true,
+    "armed_after_restart": false,
+    "full_takeover_after_restart": false,
+    "last_instruction": "Open Photoshop, select the image, remove the background",
+    "note": "Recovered after restart. Control stayed disarmed until armed again."
+  },
+  "update_check": {
+    "ok": true,
+    "current": "4.3.0",
+    "latest": "4.3.0",
+    "update_available": false,
+    "download_url": "",
+    "notes": "",
+    "install_requires_consent": true
+  },
+  "relay": {
+    "ok": true,
+    "relay": "https://cursor.kilomene1960.workers.dev",
+    "latency_ms": 0.001,
+    "detail": {
+      "ok": true
+    }
+  },
+  "finished_at": 1797481433.938794
+}

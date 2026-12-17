@@ -33,7 +33,7 @@ def ensure_files():
     if not gate.exists() or not gate.read_text(encoding='utf-8-sig').strip():
         print('Phoenix Vision pairing', flush=True)
         code = input('Enter the one time pairing code from Phoenix: ').strip()
-        req = urllib.request.Request(RELAY + '/pair/redeem', data=json.dumps({'code':code}).encode(), headers={'Content-Type':'application/json','User-Agent':'Mozilla/5.0 PhoenixVision/1.0'})
+        req = urllib.request.Request(RELAY + '/pair/redeem', data=json.dumps({'code':code}).encode(), headers={'Content-Type':'application/json','User-Agent':'Mozilla/5.0 PhoenixVision/'+phoenixvision.VERSION})
         with urllib.request.urlopen(req, timeout=30) as response: result = json.loads(response.read())
         gate.write_text(result['gate'], encoding='ascii')
         log('Pairing complete. Starting Phoenix Vision.')
@@ -42,7 +42,7 @@ def ensure_files():
 def run_engine():
     while True:
         try:
-            log('Starting engine on 127.0.0.1:8765')
+            log('Starting Phoenix Vision '+phoenixvision.VERSION+' engine on 127.0.0.1:8765')
             phoenixvision.main(['serve','--backend','auto','--host','127.0.0.1','--port','8765','--token-file',str(DATA/'token.txt'),'--audit',str(DATA/'audit.jsonl'),'--stop-file',str(DATA/'STOP'),'--privacy-file',str(DATA/'privacy.json'),'--settings-file',str(DATA/'settings.json'),'--browser-profile',str(DATA/'browser-profile'),'--pid-file',str(DATA/'phoenixvision.pid')])
         except Exception:
             log('Engine crashed. Restarting.\n' + traceback.format_exc())
@@ -88,7 +88,7 @@ def main():
             if os.environ.get('PHOENIX_NO_BROWSER') != '1': webbrowser.open('http://127.0.0.1:8766')
         else:
             log('Phoenix Vision is still starting. Keep this window open.')
-        print('Phoenix Vision is running. Entire Windows computer. Gated relay connecting.', flush=True)
+        print('Phoenix Vision '+phoenixvision.VERSION+' is running. Entire Windows computer. Gated relay connecting.', flush=True)
         print('Keep this window open. Press Ctrl C to stop.', flush=True)
         while True: time.sleep(5)
     except KeyboardInterrupt:

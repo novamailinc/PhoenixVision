@@ -22,7 +22,7 @@ class ContinuousTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.22); pipeline.stop(); task.cancel()
         state=pipeline.state()
         self.assertGreater(state['metrics']['visual_frames'],10)
-        self.assertGreater(state['metrics']['audio_tokens'],10)
+        self.assertGreater(state['metrics']['audio_events'],10)
         self.assertGreater(state['metrics']['overlap_events'],0)
         self.assertEqual(state['metrics']['actions_completed'],1)
         self.assertFalse(state['waits_for_screenshot_action_cycle'])
