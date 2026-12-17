@@ -13,6 +13,7 @@ import base64
 import itertools
 import json
 import random
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -319,6 +320,32 @@ def http_request(url, method="GET", data=None, headers=None, timeout=25):
             content_type = error.headers.get("content-type", content_type)
         return error.code, body, content_type
 
+_CSRF_CACHE = {}
+_CSRF_PATTERN = re.compile(
+    rb'<meta[^>]+name=[\'"]csrf[\'"][^>]+content=[\'"]([^\'"]+)[\'"]',
+    re.IGNORECASE)
+
+
+def console_csrf(local_base, force=False):
+    """Read the current console CSRF token locally.
+
+    The gated relay authenticates Phoenix before forwarding. The relay
+    agent then performs the same local console handshake as the browser
+    page, so control POST requests carry X Phoenix CSRF without exposing
+    the token to the relay or the network.
+    """
+    if not force and _CSRF_CACHE.get(local_base):
+        return _CSRF_CACHE[local_base]
+    status, body, _content_type = http_request(
+        local_base + "/", "GET", None,
+        {"User-Agent": USER_AGENT}, 5)
+    match = _CSRF_PATTERN.search(body or b"")
+    if status != 200 or not match:
+        raise RuntimeError("local console CSRF handshake failed")
+    token = match.group(1).decode("ascii")
+    _CSRF_CACHE[local_base] = token
+    return token
+
 
 def response_payload(request_id, status, body, content_type):
     main_type = (content_type or "application/json").split(";")[0].strip().lower()
@@ -467,11 +494,25 @@ async def handle_request(sender, local_base, message, semaphore):
             raise ValueError("content type is not allowed")
         headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
         async with semaphore:
+            if method == "POST":
+                headers["X-Phoenix-CSRF"] = await asyncio.to_thread(
+                    console_csrf, local_base)
             status, response_body, response_type = await asyncio.wait_for(
                 asyncio.to_thread(
                     http_request, local_base + path, method, data,
                     headers, 10),
                 timeout=10.5)
+            if method == "POST" and status == 403 and \
+                    b"csrf refused" in response_body.lower():
+                # Console restarted and rotated its token. The refused
+                # request did not execute, so one retry is safe.
+                headers["X-Phoenix-CSRF"] = await asyncio.to_thread(
+                    console_csrf, local_base, True)
+                status, response_body, response_type = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        http_request, local_base + path, method, data,
+                        headers, 10),
+                    timeout=10.5)
         await sender.send_json(
             response_payload(request_id, status, response_body,
                              response_type),

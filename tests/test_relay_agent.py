@@ -216,5 +216,46 @@ class RelaySenderTests(unittest.IsolatedAsyncioTestCase):
                             sent[0]["captured_at_ms"]), 1000)
 
 
+class RelayCsrfTests(unittest.IsolatedAsyncioTestCase):
+    async def test_post_carries_local_console_csrf(self):
+        sent=[]; calls=[]
+        class Sender:
+            CONTROL=0
+            async def send_json(self,payload,priority=None): sent.append(payload)
+        def fake_http(url,method='GET',data=None,headers=None,timeout=25):
+            calls.append((url,method,dict(headers or {})))
+            if url.endswith('/'):
+                return 200,b'<meta name="csrf" content="local-token">','text/html'
+            return 200,b'{"ok":true}','application/json'
+        original=relay_agent.http_request; relay_agent.http_request=fake_http
+        relay_agent._CSRF_CACHE.clear()
+        try:
+            await relay_agent.handle_request(Sender(),'http://127.0.0.1:8766',{'id':'1','method':'POST','path':'/api/arm','body':'{}','content_type':'application/json'},asyncio.Semaphore(1))
+        finally:
+            relay_agent.http_request=original; relay_agent._CSRF_CACHE.clear()
+        self.assertEqual(sent[0]['status'],200)
+        self.assertEqual(calls[-1][2]['X-Phoenix-CSRF'],'local-token')
+
+    async def test_csrf_rotation_refreshes_once(self):
+        sent=[]; posts=0; pages=0
+        class Sender:
+            CONTROL=0
+            async def send_json(self,payload,priority=None): sent.append(payload)
+        def fake_http(url,method='GET',data=None,headers=None,timeout=25):
+            nonlocal posts,pages
+            if url.endswith('/'):
+                pages+=1;return 200,('<meta name="csrf" content="token-%d">'%pages).encode(),'text/html'
+            posts+=1
+            if posts==1:return 403,b'{"ok":false,"error":"csrf refused"}','application/json'
+            return 200,b'{"ok":true}','application/json'
+        original=relay_agent.http_request; relay_agent.http_request=fake_http
+        relay_agent._CSRF_CACHE.clear()
+        try:
+            await relay_agent.handle_request(Sender(),'http://127.0.0.1:8766',{'id':'2','method':'POST','path':'/api/action','body':'{"type":"move","x":1,"y":2}','content_type':'application/json'},asyncio.Semaphore(1))
+        finally:
+            relay_agent.http_request=original; relay_agent._CSRF_CACHE.clear()
+        self.assertEqual(sent[0]['status'],200);self.assertEqual(posts,2);self.assertEqual(pages,2)
+
+
 if __name__ == "__main__":
     unittest.main()

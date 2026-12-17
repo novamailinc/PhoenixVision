@@ -1,0 +1,43 @@
+{
+  "version": "5.0.4",
+  "commit": "048a01da35488374f27ec2cf464d1481d2e13aad",
+  "actions_run": 50140076440,
+  "actions_conclusion": "success",
+  "release": "https://github.com/novamailinc/PhoenixVision/releases/tag/v5.0.4",
+  "windows_exe": {
+    "url": "https://github.com/novamailinc/PhoenixVision/releases/download/v5.0.4/PhoenixVision.exe",
+    "bytes": 83681093,
+    "mib": 79.8,
+    "sha256": "3d7ff5f45d616caaa71bc4e2a00b5f6207f0d5257b185d5dea8e3829c2dedf51",
+    "signed_out_status": 200,
+    "header": "MZ"
+  },
+  "linux_deb": {
+    "url": "https://github.com/novamailinc/PhoenixVision/releases/download/v5.0.4/phoenix-vision_5.0.4_amd64.deb",
+    "bytes": 316576446,
+    "mib": 301.91,
+    "sha256": "de986092d85de28df5684e09ba475774e69f3c22f4f94ce7a7a6412344830a74",
+    "signed_out_status": 200,
+    "header": "ar archive"
+  },
+  "local_full_suite": "294 tests OK skipped 4",
+  "installed_deb_vm": {
+    "package_version": "5.0.4",
+    "console_recognition_markers": true,
+    "state_disarmed": true,
+    "cursor_overlay_running": true,
+    "browser_ingest_speech": true,
+    "transcript_partial_final_counts": "1/1",
+    "transcript_unavailable_exact": true,
+    "preview_stream_bytes": 5456,
+    "waveform_bars": 48,
+    "waveform_min": 4,
+    "waveform_max": 58,
+    "automated_audio_source": "clearly labeled test source only, not shipped fake microphone"
+  },
+  "relay_worker_deployed": true,
+  "limits": [
+    "Physical PC frame freshness and speech recognition words remain final proof after Zenas installs 5.0.4.",
+    "Browser speech recognition availability depends on the PC browser and reports exact unavailable state when unsupported."
+  ]
+}
