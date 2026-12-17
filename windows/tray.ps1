@@ -30,7 +30,9 @@ $ExitItem = $Menu.Items.Add('Quit Phoenix Vision')
 $Notify.ContextMenuStrip = $Menu
 
 function Get-PhoenixToken {
-  return (Get-Content (Join-Path $DataDir 'token.txt') -Raw).Trim()
+  $TokenPath = Join-Path $DataDir 'token.txt'
+  if (-not (Test-Path $TokenPath)) { return '' }
+  return (Get-Content $TokenPath -Raw).Trim()
 }
 function Invoke-PhoenixPost($Path, $Body) {
   $Token = Get-PhoenixToken

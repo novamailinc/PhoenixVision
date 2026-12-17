@@ -1,32 +1,26 @@
 $ErrorActionPreference = 'Continue'
 $InstallDir = Split-Path -Parent $PSScriptRoot
 $DataDir = Join-Path $InstallDir 'data'
-$ConfigPath = Join-Path $DataDir 'config.json'
-$Port = 8765
-if (Test-Path $ConfigPath) {
-  $Config = Get-Content $ConfigPath -Raw | ConvertFrom-Json
-  if ($Config.port) { $Port = [int]$Config.port }
-}
+New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 $LogPath = Join-Path $DataDir 'watchdog.log'
 $StopPath = Join-Path $DataDir 'STOP'
+. (Join-Path $PSScriptRoot 'common.ps1')
+$Backoff = 5
 
 while ($true) {
-  if (-not (Test-Path $StopPath)) {
-    $Healthy = $false
-    try {
-      $Health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
-      $Healthy = [bool]$Health.ok
-    } catch {
-      $Healthy = $false
-    }
-    if (-not $Healthy) {
-      $Stamp = (Get-Date).ToString('o')
-      Add-Content -Path $LogPath -Value "$Stamp Phoenix Vision was down. Restart requested."
-      Start-Process powershell.exe -WindowStyle Minimized -ArgumentList @(
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$InstallDir\windows\start.ps1`""
-      )
-      Start-Sleep -Seconds 8
-    }
+  if (Test-Path $StopPath) { break }
+  if (Test-PhoenixHealth) {
+    $Backoff = 5
+  } else {
+    $Stamp = (Get-Date).ToString('o')
+    Add-Content -Path $LogPath -Value "$Stamp Phoenix Vision was down. Restart requested. Next check in $Backoff seconds."
+    Start-Process powershell.exe -WindowStyle Minimized -ArgumentList @(
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+      "`"$InstallDir\windows\start.ps1`"", '-NoBrowser', '-NoWatchdog'
+    )
+    Start-Sleep -Seconds $Backoff
+    $Backoff = [Math]::Min(60, $Backoff * 2)
+    continue
   }
   Start-Sleep -Seconds 5
 }

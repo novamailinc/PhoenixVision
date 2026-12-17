@@ -1,0 +1,147 @@
+{
+  "version": "4.7.0",
+  "display": ":93",
+  "backend": "x11_native",
+  "extensions": {
+    "xtest": true,
+    "mit_shm": true,
+    "damage": true,
+    "randr": true,
+    "xinput": true
+  },
+  "screen": {
+    "width": 1920,
+    "height": 1080
+  },
+  "apps": {
+    "tk_editor_file_dialog": {
+      "opened": true,
+      "dialog_seen": true,
+      "file_loaded": true,
+      "typed_and_saved": true,
+      "window": {
+        "id": 4194331,
+        "title": "Phoenix Tk Editor Proof",
+        "x": 100,
+        "y": 80,
+        "width": 900,
+        "height": 600
+      },
+      "dialog_window": {
+        "id": 4194353,
+        "title": "Open",
+        "x": 342,
+        "y": 249,
+        "width": 416,
+        "height": 262
+      },
+      "windows_at_dialog": [
+        "Phoenix Tk Editor Proof",
+        "Open"
+      ],
+      "state_after_open": {
+        "content": "Phoenix file dialog opened this real file.",
+        "opened": "/tmp/phoenix_real_apps_90wu0nv3/target.txt"
+      },
+      "screenshot_diff_fraction": 0.0122,
+      "saved_content": "Phoenix file dialog opened this real file. Phoenix typed this line.",
+      "passed": true
+    },
+    "tk_image_viewer": {
+      "opened": true,
+      "zoom_toggled": true,
+      "window": {
+        "id": 4194320,
+        "title": "Phoenix Tk Image Proof",
+        "x": 100,
+        "y": 80,
+        "width": 900,
+        "height": 650
+      },
+      "state_after_zoom": {
+        "zoomed": true,
+        "width": 800,
+        "height": 500
+      },
+      "screenshot_diff_fraction": 0.8097,
+      "passed": true
+    },
+    "libreoffice_writer": {
+      "binary": "/usr/bin/soffice",
+      "opened": false,
+      "typed": false,
+      "saved": false,
+      "saved_text_verified": false,
+      "open_seconds": 55.35,
+      "window": null,
+      "windows_seen": [],
+      "failure": "LibreOffice process ran for the full timeout but mapped no window on the X display",
+      "installed_packages": [
+        "libreoffice-base-core",
+        "libreoffice-calc-nogui",
+        "libreoffice-common",
+        "libreoffice-core-nogui",
+        "libreoffice-draw-nogui",
+        "libreoffice-impress-nogui",
+        "libreoffice-style-colibre",
+        "libreoffice-uiconfig-calc",
+        "libreoffice-uiconfig-common",
+        "libreoffice-uiconfig-draw",
+        "libreoffice-uiconfig-impress",
+        "libreoffice-writer-nogui"
+      ],
+      "gui_variant": "nogui",
+      "log_tail": "Warning: failed to launch javaldx - java may not function correctly\n",
+      "headless_convert": {
+        "returncode": 0,
+        "seconds": 4.69,
+        "pdf_bytes": 8810,
+        "note": "Headless conversion proves the document engine only. It is not GUI interaction and does not count as opened or typed."
+      },
+      "passed": false
+    }
+  },
+  "absent_on_this_box": {
+    "terminal": {
+      "checked": [
+        "xterm",
+        "gnome-terminal",
+        "konsole",
+        "alacritty",
+        "kitty",
+        "foot",
+        "wezterm"
+      ],
+      "found": []
+    },
+    "gui_editor": {
+      "checked": [
+        "gedit",
+        "mousepad",
+        "xed",
+        "kate",
+        "featherpad",
+        "gnome-text-editor"
+      ],
+      "found": []
+    },
+    "image_viewer": {
+      "checked": [
+        "eog",
+        "ristretto",
+        "mirage",
+        "feh",
+        "gimp",
+        "shotwell",
+        "gwenview"
+      ],
+      "found": []
+    }
+  },
+  "honest_limits": [
+    "No GUI terminal emulator is installed on this Linux box, so terminal interaction is unproven here",
+    "No GUI text editor besides LibreOffice and no image viewer are installed, so the Tk editor and Tk image viewer are reference applications, not third party apps",
+    "Microphone and the Windows PC remain hardware gates"
+  ],
+  "passed": false
+}

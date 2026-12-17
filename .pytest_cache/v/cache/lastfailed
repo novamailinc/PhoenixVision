@@ -1,0 +1,3 @@
+{
+  "tests/test_phoenixx11capture.py::DamageTilesTest::test_rect_clamped_to_screen": true
+}

@@ -6,6 +6,22 @@ Phoenix Vision is Windows computer use software built from the OpenAI computer u
 
 Phoenix Vision speed is measured in public with proof files in this repository. The numbers below come from the Linux proof runs recorded in [PROOF_4_5_0.json](PROOF_4_5_0.json), [PROOF_4_4_0.json](PROOF_4_4_0.json), [PROOF_LINUX_SPEED.json](PROOF_LINUX_SPEED.json), [PROOF_4_2_0.json](PROOF_4_2_0.json) and [PROOF_4_1_0.json](PROOF_4_1_0.json). [BENCHMARK.md](BENCHMARK.md) keeps the wider benchmark notes and targets.
 
+### Latest measured results, version 4.8.0
+
+Linux completion pass before PC qualification. Proof files [PROOF_4_8_0.json](PROOF_4_8_0.json), [PROOF_LIVE_CLAUDE_100.json](PROOF_LIVE_CLAUDE_100.json), [PROOF_PRODUCTION.json](PROOF_PRODUCTION.json) and [PROOF_REAL_APPS.json](PROOF_REAL_APPS.json). Release notes [RELEASE_NOTES_4_8_0.md](RELEASE_NOTES_4_8_0.md). PC install kit [PC_INSTALL_KIT.md](PC_INSTALL_KIT.md).
+
+| Area | Measured result | Proof detail |
+| --- | ---: | --- |
+| Live Muse decision cycles | 100 of 100 exact state, zero corrections | Ten randomised sheets, image editor, browser shape, file list, editor, terminal, dialogs, loading, layout change |
+| Successful cycles a minute | 36.359 against prior 6.51 | Improvement 5.585 times through safe batch pipeline, exact verification kept |
+| Verified actions per decision | 17.9 against prior 1 | 190 actions in 10 decisions, 179 transport verified |
+| Observation to decision per sheet | 7105.543 milliseconds mean | Tool mediated receiving unchanged, gain is batching independent goals |
+| Production readiness | 30 of 30 checks passed | Crash recovery disarmed, auth, scopes, limits, install and uninstall |
+| Memory long session | RSS 49.14 MB flat over 3000 frames | Growth 0.0 MB, peak 49.2 MB, 289.0 frames a second capture |
+| Real applications | Tk editor dialog and image viewer passed | LibreOffice GUI failed honestly, nogui variant on this box |
+
+Batch typing defect fixed in this version. Batched type_text and press_key now reach the desktop, with type and key aliases normalised. Physical microphone, Windows PC qualification and Photoshop, real browser and real file manager compatibility remain named gates.
+
 ### Latest measured results, version 4.7.0
 
 Stale damage tile composite defect closed with proof. Producer shadow verification is pixel exact before encode, tile batches carry generation and sequence identity, transport drops batches only as a whole and marks resync, and the consumer assembler never publishes a partial composite. Proof file [PROOF_4_7_0.json](PROOF_4_7_0.json), release notes [RELEASE_NOTES_4_7_0.md](RELEASE_NOTES_4_7_0.md), harness [tests/proof_composite_validity.py](tests/proof_composite_validity.py).

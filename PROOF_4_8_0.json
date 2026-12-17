@@ -1,0 +1,70 @@
+{
+  "version": "4.8.0",
+  "live_claude_100": {
+    "cycles": 100,
+    "exact_state_passed": 100,
+    "corrections": 0,
+    "wrong_target_events": 0,
+    "decisions": 10,
+    "actions_submitted": 190,
+    "transport_verified": 179,
+    "verified_actions_per_decision": 17.9,
+    "successful_cycles_per_minute": 36.359,
+    "baseline_cycles_per_minute": 6.51,
+    "improvement_times": 5.585,
+    "observation_to_decision_per_sheet_ms": {
+      "mean": 7105.543,
+      "median": 6572.656,
+      "p95": 10990.664,
+      "max": 10990.664
+    },
+    "observation_to_decision_amortised_per_cycle_mean_ms": 710.554,
+    "frame_age_capture_to_composite_ready_ms": {
+      "mean": 143.11,
+      "median": 100.025,
+      "p95": 299.51,
+      "max": 299.51
+    },
+    "decision_to_submit_ms": {
+      "mean": 8.044,
+      "median": 9.063,
+      "max": 18.277
+    },
+    "executor_per_action_ms": {
+      "mean": 74.397,
+      "median": 71.636,
+      "p95": 187.131,
+      "max": 220.322
+    },
+    "complete_cycle_amortised_ms": {
+      "mean": 1646.753,
+      "median": 1488.214
+    },
+    "record": "PROOF_LIVE_CLAUDE_100.json",
+    "harness": "tests/proof_live_claude_100.py"
+  },
+  "batch_typing_defect_fixed": "submit_actions accepts type_text press_key hotkey paste and normalises type and key aliases, regression test added",
+  "production": {
+    "checks_passed": "30 of 30",
+    "record": "PROOF_PRODUCTION.json",
+    "memory_3000_frames": {
+      "rss_mb_frame_250": 49.14,
+      "rss_mb_frame_3000": 49.14,
+      "growth_mb": 0.0,
+      "peak_mb": 49.2,
+      "frames_per_second": 289.0
+    }
+  },
+  "real_apps": {
+    "record": "PROOF_REAL_APPS.json",
+    "tk_editor_file_dialog": "passed",
+    "tk_image_viewer": "passed",
+    "libreoffice_gui": "failed honestly, nogui variant, no window in 45 seconds",
+    "libreoffice_headless_pdf_seconds": 4.69
+  },
+  "gates": [
+    "physical microphone and speaker hardware",
+    "Windows PC qualification after approval",
+    "Photoshop real browser real file manager compatibility"
+  ]
+}

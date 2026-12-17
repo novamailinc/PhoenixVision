@@ -1,0 +1,175 @@
+{
+  "version": "4.7.0",
+  "display": ":88",
+  "port": 60151,
+  "checks": {
+    "health_public": true,
+    "no_token_refused_401": true,
+    "wrong_token_refused_401": true,
+    "correct_token_accepted": true,
+    "starts_disarmed": true,
+    "disarmed_action_refused_403": true,
+    "disarmed_stream_refused_403": true,
+    "view_scope_action_refused_403": true,
+    "view_scope_stream_allowed": true,
+    "voice_scope_action_refused_403": true,
+    "full_takeover_needs_full_scope": true,
+    "control_scope_action_allowed": true,
+    "full_scope_takeover_allowed": true,
+    "invalid_scope_refused_400": true,
+    "arm_over_120_minutes_refused_400": true,
+    "arm_zero_minutes_refused_400": true,
+    "oversized_body_refused_400": true,
+    "batch_over_50_refused_400": true,
+    "type_over_20000_chars_refused_400": true,
+    "frame_width_too_small_refused_400": true,
+    "frame_width_too_large_refused_400": true,
+    "stream_fps_over_60_refused_400": true,
+    "stream_width_too_small_refused_400": true,
+    "stream_seconds_over_3600_refused_400": true,
+    "crash_restart_disarmed": true,
+    "action_after_crash_refused_403": true,
+    "memory_3000_frames_bounded": true,
+    "linux_install_temp_home": true,
+    "linux_uninstall_keeps_data": true,
+    "linux_uninstall_full_removal": true
+  },
+  "honest_limits": [
+    "Microphone and the Windows PC remain hardware gates",
+    "Linux install proof skips dependency download because the packages are already present here"
+  ],
+  "health": {
+    "ok": true,
+    "version": "4.7.0",
+    "backend": "x11_native",
+    "armed": false
+  },
+  "initial_state": {
+    "version": "4.7.0",
+    "armed": false,
+    "armed_scope": "none",
+    "full_takeover": false,
+    "backend": "x11_native"
+  },
+  "control_action_result": {
+    "ok": true,
+    "action": {
+      "type": "move",
+      "risk": "normal",
+      "x": 400,
+      "y": 300,
+      "path_points": 12,
+      "elapsed_ms": 389.5
+    },
+    "elapsed_ms": 389.5,
+    "action_count": 1,
+    "cursor": {
+      "x": 400,
+      "y": 300
+    }
+  },
+  "limits": {
+    "max_body_bytes": 1048576,
+    "max_batch_actions": 50,
+    "max_text_chars": 20000,
+    "max_arm_minutes": 120,
+    "stream_fps": "1 to 60",
+    "stream_width": "480 to 2560",
+    "stream_seconds": "0 to 3600",
+    "frame_max_width": "320 to 3840"
+  },
+  "before_kill": {
+    "armed": true,
+    "armed_scope": "full",
+    "full_takeover": true
+  },
+  "after_restart": {
+    "armed": false,
+    "armed_scope": "none",
+    "full_takeover": false
+  },
+  "engine_rss_mb_before_kill": 59.45,
+  "engine_rss_mb_after_restart": 42.77,
+  "memory_3000_frames": {
+    "frames": 3000,
+    "seconds": 10.38,
+    "frames_per_second": 289.0,
+    "captured_bytes_total": 24883200000,
+    "capture_method": "MIT SHM XShmGetImage",
+    "samples": [
+      {
+        "frame": 1,
+        "rss_mb": 49.26
+      },
+      {
+        "frame": 250,
+        "rss_mb": 49.23
+      },
+      {
+        "frame": 500,
+        "rss_mb": 49.23
+      },
+      {
+        "frame": 750,
+        "rss_mb": 49.23
+      },
+      {
+        "frame": 1000,
+        "rss_mb": 49.23
+      },
+      {
+        "frame": 1250,
+        "rss_mb": 49.23
+      },
+      {
+        "frame": 1500,
+        "rss_mb": 49.23
+      },
+      {
+        "frame": 1750,
+        "rss_mb": 49.23
+      },
+      {
+        "frame": 2000,
+        "rss_mb": 49.23
+      },
+      {
+        "frame": 2250,
+        "rss_mb": 49.23
+      },
+      {
+        "frame": 2500,
+        "rss_mb": 49.23
+      },
+      {
+        "frame": 2750,
+        "rss_mb": 49.23
+      },
+      {
+        "frame": 3000,
+        "rss_mb": 49.23
+      }
+    ],
+    "rss_first_sample_mb": 49.23,
+    "rss_last_mb": 49.23,
+    "rss_peak_mb": 49.26,
+    "rss_growth_mb": 0.0,
+    "rss_growth_mb_per_1000_frames": 0.0
+  },
+  "linux_install": {
+    "install_stdout": [
+      "Phoenix Vision Linux installed at /tmp/phoenix_production_k2gmtvu6/home/PhoenixVision",
+      "Start: /tmp/phoenix_production_k2gmtvu6/home/PhoenixVision/linux/start.sh",
+      "Uninstall: /tmp/phoenix_production_k2gmtvu6/home/PhoenixVision/linux/uninstall.sh"
+    ],
+    "uninstall_stdout": [
+      "Phoenix Vision program files removed from /tmp/phoenix_production_k2gmtvu6/home/PhoenixVision",
+      "Your data stays in /tmp/phoenix_production_k2gmtvu6/home/PhoenixVision/data. Set PHOENIX_REMOVE_DATA=1 to remove it too."
+    ],
+    "has_tests_folder": false,
+    "has_pycache": false
+  },
+  "passed": true,
+  "checks_passed": 30,
+  "checks_total": 30
+}

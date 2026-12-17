@@ -86,6 +86,22 @@ class TransportTest(unittest.TestCase):
         rtt = self.client.ping()
         self.assertLess(rtt, 100)
 
+    def test_batch_typing_and_key_actions(self):
+        self.client.connect()
+        results = self.client.submit_actions([
+            {"type": "type_text", "text": "hello"},
+            {"type": "press_key", "keys": "enter"},
+            {"type": "type", "text": "alias"},
+            {"type": "key", "keys": "tab"},
+        ], task_id="batch")
+        self.assertEqual(len(results), 4)
+        for result in results:
+            payload = result["result"]["payload"]
+            self.assertTrue(payload["verification"]["verified"])
+        self.assertEqual([a["type"] for a in self.actions],
+                         ["type_text", "press_key", "type_text",
+                          "press_key"])
+
     def test_wrong_token_refused(self):
         bad = DirectTransportClient(port=self.server.port,
                                     auth_token="wrong")

@@ -1,0 +1,11 @@
+[
+  "tests/test_phoenixx11capture.py::DamageTilesTest::test_empty_damage_no_tiles",
+  "tests/test_phoenixx11capture.py::DamageTilesTest::test_rect_clamped_to_screen",
+  "tests/test_phoenixx11capture.py::DamageTilesTest::test_rect_maps_to_touched_tiles_only",
+  "tests/test_phoenixx11capture.py::NativeCaptureLiveTest::test_capture_frame_names_mechanism_and_damage",
+  "tests/test_phoenixx11capture.py::StreamDamageTest::test_bgra_resize_swaps_channels_once",
+  "tests/test_phoenixx11capture.py::StreamDamageTest::test_crop_packet_region_privacy_paints",
+  "tests/test_phoenixx11capture.py::StreamDamageTest::test_damage_regions_are_packet_regions",
+  "tests/test_phoenixx11capture.py::StreamDamageTest::test_empty_damage_deduplicates_and_saves_bytes",
+  "tests/test_phoenixx11capture.py::WaylandRefusalTest::test_wayland_session_refused_plainly"
+]

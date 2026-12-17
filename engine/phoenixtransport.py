@@ -726,7 +726,11 @@ class DirectTransportClient:
         anything else must go one at a time through submit_action.
         """
         safe = {"move", "click", "double_click", "scroll", "drag",
-                "type", "key", "clipboard_set", "wait"}
+                "type_text", "press_key", "hotkey", "paste",
+                "clipboard_set", "wait"}
+        aliases = {"type": "type_text", "key": "press_key"}
+        actions = [dict(a, type=aliases.get(str(a.get("type", "")),
+                                            a.get("type"))) for a in actions]
         for action in actions:
             if str(action.get("type", "")) not in safe:
                 raise TransportError(

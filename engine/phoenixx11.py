@@ -689,33 +689,41 @@ class X11Backend:
         with self.lock:
             self._guarded(lambda: self._fake(xconst.MotionNotify, 0, int(x), int(y)))
 
-    def move_path(self, x: int, y: int, steps: Optional[int] = None,
-                  curve: float = 0.18) -> None:
+    def move_path(self, x: int, y: int, steps: int = 0,
+                  duration: float = 0,
+                  curve: float = 0.18) -> List[Tuple[int, int]]:
         import math
         sx, sy = self.cursor()
         distance = math.hypot(x - sx, y - sy)
         if distance < 2:
             self.move(x, y)
-            return
+            return [(int(x), int(y))]
         pps = 1450 * self.mouse_speed * self.speed_factor()
-        duration = max(0.0, distance / max(1.0, pps))
-        count = steps or max(2, min(28, int(distance / 60) + 2))
+        if duration <= 0:
+            duration = max(0.0, distance / max(1.0, pps))
+        count = steps if steps and steps > 0 else max(
+            2, min(28, int(distance / 60) + 2))
         if self.action_speed == "fastest":
             count = min(count, 10)
         started = time.perf_counter()
+        path: List[Tuple[int, int]] = []
         for i in range(1, count + 1):
             t = i / count
             ease = t * t * (3 - 2 * t)
             bend = math.sin(t * math.pi) * curve * min(60.0, distance * 0.08)
             nx = sx + (x - sx) * ease
             ny = sy + (y - sy) * ease + bend * 0.3
+            if i == count:
+                nx, ny = float(x), float(y)
             self.move(int(nx), int(ny))
-            if duration > 0:
+            path.append((int(nx), int(ny)))
+            if duration > 0 and i < count:
                 target = started + duration * t
                 wait = target - time.perf_counter()
                 if wait > 0:
                     time.sleep(wait)
         self.move(int(x), int(y))
+        return path
 
     def click(self, x: int, y: int, button: str, count: int) -> None:
         from Xlib import X as xconst

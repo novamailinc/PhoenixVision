@@ -59,7 +59,7 @@ except Exception:  # pragma: no cover
     DirectTransportServer = None  # type: ignore
 
 
-VERSION = "4.7.0"
+VERSION = "4.8.0"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -4299,6 +4299,8 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                     self.wfile.write(png)
                 else:
                     self._send_json(404, {"ok": False, "error": "not found"})
+            except PermissionError as exc:
+                self._send_json(403, {"ok": False, "error": str(exc)})
             except Exception as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
 
@@ -4955,7 +4957,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="mode", required=True)
 
     serve_parser = subparsers.add_parser("serve")
-    serve_parser.add_argument("--backend", choices=("auto", "windows", "pyautogui"), default="auto", help="real desktop backend only, auto tries PyAutoGui then native Windows")
+    serve_parser.add_argument("--backend", choices=("auto", "windows", "pyautogui", "x11", "wayland"), default="auto", help="real desktop backend only, auto picks the native backend for this platform")
     serve_parser.add_argument("--host", action="append", default=[])
     serve_parser.add_argument("--port", type=int, default=8765)
     serve_parser.add_argument("--transport-port", type=int, default=8767)

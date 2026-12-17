@@ -10,9 +10,9 @@ in can cancel queued work without waiting for the current task to finish.
 
 The runtime is transport neutral. The Windows bridge supplies direct
 desktop capture, microphone events, mouse and keyboard execution,
-Playwright browser actions, companion cursor state and relay events. Tests
-supply rehearsal sources and a rehearsal desktop. No terminal interaction
-is part of the control path.
+Playwright browser actions, companion cursor state and relay events. The
+shipped path always uses the real desktop. No terminal interaction is part
+of the control path.
 """
 
 from __future__ import annotations
@@ -1401,7 +1401,7 @@ class ConcurrentRuntime:
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
-                "version": "4.7.0",
+                "version": "4.8.0",
                 "running": self.running,
                 "generation": self.generation,
                 "mode": self.safety.mode,
@@ -1435,7 +1435,7 @@ class ConcurrentRuntime:
         latencies = self.metrics["action_latency_ms"]
         return {
             "ok": True,
-            "version": "4.7.0",
+            "version": "4.8.0",
             "running": self.running,
             "started_epoch": self.started_epoch,
             "workers": {
