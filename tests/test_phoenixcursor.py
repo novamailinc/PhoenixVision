@@ -66,7 +66,7 @@ class PathAndContextTests(unittest.TestCase):
         ctx.set_state("working", "Clicking Save")
         snap = ctx.click(320, 220)
         self.assertEqual(snap["state"], "working")
-        self.assertGreater(ctx.pulse_progress(), 0.0)
+        self.assertGreater(ctx.pulse_progress(now=ctx.pulse_started + 0.1), 0.0)
         ctx.drag_to(500, 400)
         self.assertGreater(len(ctx.trail), 10)
         ctx.guide_point(600, 300)
