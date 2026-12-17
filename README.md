@@ -23,6 +23,22 @@ Direct binary Muse session transport, damage tile streaming, fast stride context
 | Keyboard through full loop | 1000 characters in 0.094 seconds | Exact suffix receipt verified in the editor |
 | Test suite | 119 tests passed, 1 skipped | Includes direct transport, tile damage, fast downscale and settle tests |
 
+
+### Live Muse decision benchmark
+
+Muse itself chose every action from the observation image. No deterministic stand in. Ten cycles, nine of ten goals completed, ten of ten cycles verified, one correction after layout move. Proof file [PROOF_LIVE_CLAUDE_DECISION.json](PROOF_LIVE_CLAUDE_DECISION.json), harness [tests/proof_live_claude_decision.py](tests/proof_live_claude_decision.py).
+
+| Stage | Mean | Median | p95 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Frame age, capture to transport receive | 9.858 ms | 4.231 ms | 59.56 ms | 74.083 ms |
+| Observation ready to decision submitted, Muse receiving plus inference plus submission through tools | 7576.285 ms | 7130.647 ms | 11598.36 ms | 11598.36 ms |
+| Decision to submit | 11.37 ms | 11.704 ms | 22.982 ms | 22.982 ms |
+| Submit to verified, loading settle included | 290.903 ms | 150.421 ms | 960.841 ms | 960.841 ms |
+| Executor elapsed | 63.031 ms | 62.389 ms | 95.271 ms | 95.271 ms |
+| Complete cycle | 9215.406 ms | 8764.354 ms | 13099.291 ms | 13099.291 ms |
+
+Complete successful cycles at the mean: 6.51 a minute. PhoenixVision capture, transport and execution are milliseconds. Muse receiving in this environment is tool mediated and takes seconds, so integrated decision speed does not yet match a direct streaming model session. That gap is the next correction lane, named plainly.
+
 Version 4.5.0 results below remain for comparison. Live stream was 11.4 frames a second with frame age mean 78.01 milliseconds. Version 4.6.0 live stream is 24.28 frames a second with frame age mean 8.779 milliseconds on the same throttled proof machine.
 
 | Area | Measured result | Proof detail |
