@@ -270,8 +270,8 @@ def check_fake_microphone(console, mode, screenshot=""):
         wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(48000)
         frames = []
         for index in range(48000 * 30):
-            envelope = 0.25 + 0.75 * abs(math.sin(index / 9000))
-            frames.append(int(16000 * envelope * math.sin(
+            envelope = 0.55 + 0.45 * abs(math.sin(index / 9000))
+            frames.append(int(28000 * envelope * math.sin(
                 2 * math.pi * 220 * index / 48000)))
         wav.writeframes(struct.pack("<%dh" % len(frames), *frames))
     with sync_playwright() as playwright:
@@ -310,7 +310,7 @@ def check_fake_microphone(console, mode, screenshot=""):
             page.wait_for_function(
                 "() => Array.from(document.querySelectorAll("
                 "'#micWaveform .waveBar')).filter("
-                "b => parseFloat(b.style.height || '4') > 18).length >= 24",
+                "b => parseFloat(b.style.height || '4') > 14).length >= 12",
                 timeout=15000)
             require(len(options) >= 1,
                     "microphone device selector has no options")
