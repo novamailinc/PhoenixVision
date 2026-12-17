@@ -307,7 +307,10 @@ class BridgeControllerIntegrationTests(unittest.TestCase):
         self.assertTrue(typed["ok"], typed)
         self.assertEqual(self.state.backend.typed, "hello")
         import time as _time
-        old_stamp = _time.monotonic() * 1000.0 - 5000
+        # Clearly beyond the 5000 millisecond test limit. An exact
+        # boundary stamp can read as exactly 5000 on a coarse
+        # Windows monotonic clock and correctly pass the gate.
+        old_stamp = _time.monotonic() * 1000.0 - 6000
         self.state.latest_frame_captured_monotonic_ms = old_stamp
         self.state.published_controller.latest_frame_captured_monotonic_ms = old_stamp
         status, stale = self.call(
@@ -357,7 +360,7 @@ class BridgeControllerIntegrationTests(unittest.TestCase):
         self.state.update_settings({"audio_mode": "drive"})
         import time as _time
         self.state.latest_frame_captured_monotonic_ms = (
-            _time.monotonic() * 1000.0 - 5000)
+            _time.monotonic() * 1000.0 - 6000)
         status, stale = self.call(
             "POST", "/action",
             {"type": "click", "x": 10, "y": 10, "frame_age_ms": 1})

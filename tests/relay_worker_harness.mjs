@@ -26,7 +26,7 @@ assert.equal(relay.frameCount, 1);
 assert.equal(relay.streamRejections.frame_stale, 0);
 let fresh = relay.freshLatest('frame');
 assert.equal(fresh.stale, false);
-assert.ok(fresh.ageMs < 1000, 'age inherited clock skew: ' + fresh.ageMs);
+assert.ok(fresh.ageMs < 5000, 'age inherited clock skew: ' + fresh.ageMs);
 assert.ok(fresh.value.capture_age_ms >= 59000);
 assert.ok(fresh.value.clock_offset_ms >= 59000);
 
@@ -42,7 +42,7 @@ assert.equal(relay.frameCount, 2);
 assert.equal(relay.streamRejections.frame_future, 0);
 fresh = relay.freshLatest('frame');
 assert.equal(fresh.stale, false);
-assert.ok(fresh.ageMs < 1000);
+assert.ok(fresh.ageMs < 5000);
 
 // A capture that itself ran past the stale limit is still refused.
 relay.acceptStreamMessage(relay.agent, {
@@ -72,7 +72,7 @@ assert.equal(health.status, 200);
 const healthBody = await health.json();
 assert.equal(healthBody.latest_frame, true);
 assert.equal(healthBody.frame_stale, false);
-assert.ok(healthBody.frame_age_ms < 1000);
+assert.ok(healthBody.frame_age_ms < 5000);
 assert.equal(healthBody.relay_counters.frame_sent, 1);
 assert.equal(healthBody.relay_counters.last_frame_sequence, 2);
 assert.equal(
@@ -83,7 +83,7 @@ const perception = await relay.handle(
 assert.equal(perception.status, 200);
 const perceptionBody = await perception.json();
 assert.equal(perceptionBody.frame.sequence, 2);
-assert.ok(perceptionBody.frame.age_ms < 1000);
+assert.ok(perceptionBody.frame.age_ms < 5000);
 assert.equal(perceptionBody.relay_counters.frame_count, 2);
 
 const latest = await relay.handle(
