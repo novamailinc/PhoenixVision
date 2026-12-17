@@ -324,6 +324,38 @@ class PhoenixVisionTests(unittest.TestCase):
         self.assertTrue(payload["tokens"][0]["pcm_base64"])
         self.assertIsNone(self.state.microphone_capture)
 
+    def test_browser_transcript_partial_final_and_unavailable(self):
+        self.state.settings["observation_enabled"] = True
+        partial = self.client.json("POST", "/microphone/transcript", {
+            "available": True, "status": "listening",
+            "partial_text": "Phoenix can you", "final_text": "",
+            "device_label": "Exact USB Microphone"})
+        self.assertEqual(partial["transcript"]["partial_text"],
+                         "Phoenix can you")
+        self.assertEqual(partial["transcript"]["partial_count"], 1)
+        final = self.client.json("POST", "/microphone/transcript", {
+            "available": True, "status": "listening",
+            "partial_text": "", "final_text": "Phoenix can you hear me",
+            "device_label": "Exact USB Microphone"})
+        self.assertEqual(final["transcript"]["final_text"],
+                         "Phoenix can you hear me")
+        self.assertEqual(final["transcript"]["final_count"], 1)
+        self.assertEqual(self.state.audio_engine.partials_seen, 1)
+        self.assertEqual(self.state.audio_engine.finals_seen, 1)
+        payload = self.client.json(
+            "GET", "/audio_tokens?seconds=1&require_wake=0")
+        self.assertEqual(payload["transcript"]["final_text"],
+                         "Phoenix can you hear me")
+        unavailable = self.client.json(
+            "POST", "/microphone/transcript", {
+                "available": False, "status": "unavailable",
+                "error": "SpeechRecognition unavailable in this browser"})
+        self.assertFalse(unavailable["transcript"]["available"])
+        self.assertEqual(unavailable["transcript"]["status"],
+                         "unavailable")
+        self.assertIn("unavailable",
+                      unavailable["transcript"]["error"])
+
     def test_browser_microphone_state_devices_and_silence(self):
         self.state.settings["observation_enabled"] = True
         state = self.client.json("POST", "/microphone/browser_state", {

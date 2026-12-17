@@ -1,3 +1,7 @@
+## Version 5.0.4 relay frame and transcript repair
+
+Relay frames now carry capture completion time, bounded local and websocket operations, latest only frame replacement, control and audio priority, reconnect after send stalls, and exact counters. PC browser speech recognition sends partial and final transcripts beside real PCM, with exact unavailable state. Detail in [RELEASE_NOTES_5_0_4.md](RELEASE_NOTES_5_0_4.md).
+
 Phoenix Vision
 
 Phoenix Vision is Windows computer use software built from the OpenAI computer use repository structure, stripped of the parts that cause lag and weak accuracy, then advanced with Phoenix as the agent and model.

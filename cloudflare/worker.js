@@ -7,6 +7,11 @@ const PENDING_TIMEOUT_MS = 30000;
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_FRAME_CHARS = 8 * 1024 * 1024;
 const MAX_AUDIO_TOKENS = 1000;
+const VOICE_TTL_MS = 12 * 60 * 60 * 1000;
+const VAULT_SETUP_TTL_MS = 15 * 60 * 1000;
+const VAULT_PBKDF2_ITERATIONS = 50000;
+const VAULT_LOCKOUT_MS = 15 * 60 * 1000;
+const MAX_VOICE_PCM_CHARS = 200000;
 
 const GET_ENGINE_ROUTES = [
   '/health', '/state', '/windows', '/elements', '/find', '/active',
@@ -46,6 +51,15 @@ const OWN_ROUTES = new Map([
   ['/latest-frame', new Set(['GET'])],
   ['/latest-audio', new Set(['GET'])],
   ['/perception', new Set(['GET'])],
+  ['/voice', new Set(['GET'])],
+  ['/voice/setup/begin', new Set(['POST'])],
+  ['/voice/setup/complete', new Set(['POST'])],
+  ['/voice/setup/reset', new Set(['POST'])],
+  ['/voice/login', new Set(['POST'])],
+  ['/voice/logout', new Set(['POST'])],
+  ['/voice/vault-state', new Set(['GET'])],
+  ['/voice/audio', new Set(['POST'])],
+  ['/voice/state', new Set(['GET'])],
 ]);
 
 const QUERY_CREDENTIAL_KEYS = [
@@ -87,6 +101,14 @@ async function timingSafeEqualText(left, right) {
   return difference === 0;
 }
 
+
+function bytesToHex(bytes){return [...bytes].map(b=>b.toString(16).padStart(2,'0')).join('')}
+function hexToBytes(hex){const out=new Uint8Array(hex.length/2);for(let i=0;i<out.length;i++)out[i]=parseInt(hex.slice(i*2,i*2+2),16);return out}
+async function passwordVerifier(password,saltHex,iterations){
+  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']);
+  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:hexToBytes(saltHex),iterations},key,256);
+  return bytesToHex(new Uint8Array(bits));
+}
 function hasQueryCredential(url) {
   return QUERY_CREDENTIAL_KEYS.some(key => url.searchParams.has(key));
 }
@@ -118,6 +140,11 @@ export class Relay {
     this.lastFrameSequence = 0;
     this.lastAudioSequence = 0;
     this.pairQueue = Promise.resolve();
+    this.latestPhoneAudio = null;
+    this.phoneAudioCount = 0;
+    this.phoneSpeechChunks = 0;
+    this.relayStats = {};
+    this.streamRejections = {frame_stale:0,frame_future:0,frame_sequence:0,frame_invalid:0,audio_stale:0,audio_future:0,audio_sequence:0,audio_invalid:0};
   }
 
   async fetch(request) {
@@ -177,15 +204,16 @@ export class Relay {
     const receivedAt = Date.now();
     let capturedAt = Number(msg.captured_at_ms);
     if (!Number.isFinite(capturedAt)) capturedAt = receivedAt;
-    if (capturedAt > receivedAt + CLOCK_SKEW_MS) return;
-    if (receivedAt - capturedAt > staleLimit) return;
+    if (msg.relay_stats && typeof msg.relay_stats === 'object') this.relayStats = {...msg.relay_stats};
+    if (capturedAt > receivedAt + CLOCK_SKEW_MS) { this.streamRejections[(isFrame?'frame':'audio')+'_future']++; return; }
+    if (receivedAt - capturedAt > staleLimit) { this.streamRejections[(isFrame?'frame':'audio')+'_stale']++; return; }
 
     const sequence = Number(msg.sequence);
     const hasSequence = Number.isSafeInteger(sequence) && sequence > 0;
     if (isFrame) {
       if (typeof msg.data !== 'string' || !msg.data ||
-          msg.data.length > MAX_FRAME_CHARS) return;
-      if (hasSequence && sequence <= this.lastFrameSequence) return;
+          msg.data.length > MAX_FRAME_CHARS) { this.streamRejections.frame_invalid++; return; }
+      if (hasSequence && sequence <= this.lastFrameSequence) { this.streamRejections.frame_sequence++; return; }
       if (hasSequence) this.lastFrameSequence = sequence;
       this.latestFrame = {
         ...msg,
@@ -196,9 +224,10 @@ export class Relay {
       return;
     }
     if (!Array.isArray(msg.tokens) || msg.tokens.length > MAX_AUDIO_TOKENS) {
+      this.streamRejections.audio_invalid++;
       return;
     }
-    if (hasSequence && sequence <= this.lastAudioSequence) return;
+    if (hasSequence && sequence <= this.lastAudioSequence) { this.streamRejections.audio_sequence++; return; }
     if (hasSequence) this.lastAudioSequence = sequence;
     this.latestAudio = {
       ...msg,
@@ -266,6 +295,141 @@ export class Relay {
     server.addEventListener('close', disconnected);
     server.addEventListener('error', disconnected);
     return new Response(null, {status: 101, webSocket: client});
+  }
+
+
+  async vaultState(){
+    const vault=await this.state.storage.get('vault:master');
+    const setup=await this.state.storage.get('vault:setup');
+    return {ok:true,configured:!!vault,setup_open:!!setup&&setup.expires_at_ms>Date.now(),setup_expires_at_ms:setup?.expires_at_ms||null,login:'master_password',one_time_codes:false};
+  }
+  async beginVaultSetup(request){
+    return this.withPairLock(async()=>{
+      const retryAfter=await this.checkRate('vault_setup_begin',clientIdentity(request),5);
+      if(retryAfter)return jsonResponse({ok:false,error:'too many setup attempts'},429,{'retry-after':String(retryAfter)});
+      const expires=Date.now()+VAULT_SETUP_TTL_MS;
+      await this.state.storage.put('vault:setup',{expires_at_ms:expires,recovery:!!(await this.state.storage.get('vault:master'))});
+      return jsonResponse({ok:true,setup_open:true,expires_minutes:15,page:'/voice',instruction:'Open the voice page and create the master password there. Never send it in chat.'});
+    });
+  }
+  async resetVaultSetup(request){
+    return this.withPairLock(async()=>{
+      await this.state.storage.delete('vault:master');
+      await this.state.storage.delete('voice:sessions');
+      await this.state.storage.delete('vault:lockout');
+      const expires=Date.now()+VAULT_SETUP_TTL_MS;
+      await this.state.storage.put('vault:setup',{expires_at_ms:expires,recovery:false});
+      return jsonResponse({ok:true,configured:false,setup_open:true,expires_minutes:15,page:'/voice'});
+    });
+  }
+  async completeVaultSetup(request){
+    const data=await request.json().catch(()=>({}));
+    const password=typeof data.password==='string'?data.password:'';
+    const confirm=typeof data.confirm_password==='string'?data.confirm_password:'';
+    return this.withPairLock(async()=>{
+      const retryAfter=await this.checkRate('vault_setup_complete',clientIdentity(request),10);
+      if(retryAfter)return jsonResponse({ok:false,error:'too many setup attempts'},429,{'retry-after':String(retryAfter)});
+      const setup=await this.state.storage.get('vault:setup');
+      if(!setup||setup.expires_at_ms<=Date.now())return jsonResponse({ok:false,error:'setup window is closed. Ask Phoenix to open vault setup again.'},403);
+      if(password.length<12||password.length>256)return jsonResponse({ok:false,error:'master password must be 12 to 256 characters'},400);
+      if(password!==confirm)return jsonResponse({ok:false,error:'passwords do not match'},400);
+      const salt=new Uint8Array(32);crypto.getRandomValues(salt);
+      const saltHex=bytesToHex(salt);
+      const verifier=await passwordVerifier(password,saltHex,VAULT_PBKDF2_ITERATIONS);
+      await this.state.storage.put('vault:master',{algorithm:'PBKDF2-SHA256',iterations:VAULT_PBKDF2_ITERATIONS,salt:saltHex,verifier,created_at_ms:Date.now()});
+      await this.state.storage.delete('vault:setup');
+      await this.state.storage.delete('voice:sessions');
+      await this.state.storage.delete('vault:lockout');
+      return jsonResponse({ok:true,configured:true,login:'master_password',message:'Master password vault created. Log in with it anytime.'});
+    });
+  }
+  async loginVoice(request){
+    const data=await request.json().catch(()=>({}));
+    const password=typeof data.password==='string'?data.password:'';
+    return this.withPairLock(async()=>{
+      const identity=clientIdentity(request);
+      const lockKey='vault:lockout';
+      const lock=await this.state.storage.get(lockKey)||{failures:0,locked_until_ms:0};
+      if(lock.locked_until_ms>Date.now())return jsonResponse({ok:false,error:'vault locked after failed attempts',retry_after_seconds:Math.ceil((lock.locked_until_ms-Date.now())/1000)},429);
+      const retryAfter=await this.checkRate('vault_login',identity,20);
+      if(retryAfter)return jsonResponse({ok:false,error:'too many login attempts'},429,{'retry-after':String(retryAfter)});
+      const vault=await this.state.storage.get('vault:master');
+      if(!vault)return jsonResponse({ok:false,error:'master password vault is not set up yet'},409);
+      const candidate=await passwordVerifier(password,vault.salt,vault.iterations);
+      const matches=await timingSafeEqualText(candidate,vault.verifier);
+      if(!matches){
+        lock.failures=(lock.failures||0)+1;
+        if(lock.failures>=5){lock.locked_until_ms=Date.now()+VAULT_LOCKOUT_MS;lock.failures=0;}
+        await this.state.storage.put(lockKey,lock);
+        return jsonResponse({ok:false,error:'master password is incorrect'},401);
+      }
+      await this.state.storage.delete(lockKey);
+      const bytes=new Uint8Array(32);crypto.getRandomValues(bytes);
+      const session=base64Url(bytes);
+      const sessions=await this.state.storage.get('voice:sessions')||{};
+      const now=Date.now();
+      for(const [hash,record] of Object.entries(sessions))if(!record||record.expires_at_ms<=now)delete sessions[hash];
+      sessions[await sha256Hex(session)]={expires_at_ms:now+VOICE_TTL_MS,created_at_ms:now};
+      await this.state.storage.put('voice:sessions',sessions);
+      return jsonResponse({ok:true,session,expires_hours:12,scope:'phone_voice_only',login:'master_password'});
+    });
+  }
+  async logoutVoice(request){
+    const auth=request.headers.get('authorization')||'';
+    const session=auth.startsWith('Bearer ')?auth.slice(7):'';
+    const sessions=await this.state.storage.get('voice:sessions')||{};
+    delete sessions[await sha256Hex(session)];
+    await this.state.storage.put('voice:sessions',sessions);
+    return jsonResponse({ok:true,logged_out:true});
+  }
+  async voiceAuthorized(request){
+    const auth=request.headers.get('authorization')||'';
+    const session=auth.startsWith('Bearer ')?auth.slice(7):'';
+    if(!session)return false;
+    const sessions=await this.state.storage.get('voice:sessions')||{};
+    const record=sessions[await sha256Hex(session)];
+    return !!record&&record.expires_at_ms>Date.now();
+  }
+  async acceptPhoneAudio(request){
+    if(!(await this.voiceAuthorized(request)))return jsonResponse({ok:false,error:'voice session denied'},401);
+    const data=await request.json().catch(()=>null);
+    if(!data||typeof data.pcm_base64!=='string'||!data.pcm_base64||data.pcm_base64.length>MAX_VOICE_PCM_CHARS)return jsonResponse({ok:false,error:'real PCM chunk required'},400);
+    let binary;try{binary=atob(data.pcm_base64)}catch{return jsonResponse({ok:false,error:'PCM encoding invalid'},400)}
+    if(binary.length<320||binary.length%2)return jsonResponse({ok:false,error:'PCM chunk size invalid'},400);
+    let sum=0,peak=0;const samples=binary.length/2;
+    for(let i=0;i<binary.length;i+=2){let v=binary.charCodeAt(i)|(binary.charCodeAt(i+1)<<8);if(v>=32768)v-=65536;const n=v/32768;sum+=n*n;peak=Math.max(peak,Math.abs(n));}
+    const rms=Math.sqrt(sum/samples);const speech=rms>0.01&&peak>0.03;
+    this.phoneAudioCount++;if(speech)this.phoneSpeechChunks++;
+    this.latestPhoneAudio={source:'phone_real_microphone',device_label:String(data.device_label||'Phone microphone').slice(0,120),sample_rate:16000,channels:1,format:'pcm_s16le',pcm_base64:data.pcm_base64,rms,peak,speech,transcript:String(data.transcript||'').slice(0,1000),sequence:this.phoneAudioCount,captured_at_ms:Date.now()};
+    return jsonResponse({ok:true,count:this.phoneAudioCount,speech_chunks:this.phoneSpeechChunks,rms,peak,speech});
+  }
+  voiceState(){
+    const a=this.latestPhoneAudio;const age=a?Date.now()-a.captured_at_ms:null;
+    return {ok:true,source:'phone_real_microphone',connected:!!a&&age<=AUDIO_STALE_MS,audio_count:this.phoneAudioCount,speech_chunks:this.phoneSpeechChunks,age_ms:age,latest:a?{...a,pcm_base64:undefined}:null};
+  }
+  voicePage(){
+    const html=`<!doctype html><html><head><meta name=viewport content="width=device-width,initial-scale=1"><title>Phoenix Voice</title><style>body{font-family:system-ui;background:#07111f;color:white;margin:0;padding:24px}main{max-width:560px;margin:auto}button,input{width:100%;padding:16px;border-radius:14px;border:0;font-size:18px;margin:10px 0}button{background:#22c55e;color:#04120a;font-weight:800}#wave{display:flex;gap:3px;align-items:center;height:90px;margin:24px 0}.bar{flex:1;background:#38bdf8;border-radius:9px;min-height:4px;transition:height .08s}.meta{opacity:.85;line-height:1.5}</style></head><body><main><h1>Phoenix Voice</h1><p>Real phone microphone only. No fake input.</p><div id=setup style="display:none"><p>Create your master password vault. This page is the secure entry. Never send the password in chat.</p><input id=newpass type=password placeholder="Create master password, 12 plus characters" autocomplete=new-password><input id=confirmpass type=password placeholder="Confirm master password" autocomplete=new-password><button id=create>Create master password vault</button></div><div id=login><input id=password type=password placeholder="Master password" autocomplete=current-password><button id=start>Log in and connect microphone</button><button id=logout style="display:none;background:#334155;color:white">Log out</button></div><div id=wave></div><div class=meta id=state>Checking vault.</div><div class=meta id=device></div><div class=meta id=transcript></div></main><script>
+const wave=document.getElementById('wave');for(let i=0;i<48;i++){let d=document.createElement('div');d.className='bar';d.style.height='4px';wave.appendChild(d)}
+let session='',seq=0,transcript='';
+async function post(path,body,auth){let r=await fetch(path,{method:'POST',headers:{'content-type':'application/json',...(auth?{authorization:'Bearer '+session}:{})},body:JSON.stringify(body)});let j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
+function downsample(input,rate){let ratio=rate/16000,out=new Int16Array(Math.floor(input.length/ratio));for(let i=0;i<out.length;i++){let v=Math.max(-1,Math.min(1,input[Math.floor(i*ratio)]));out[i]=v<0?v*32768:v*32767}return out}
+function b64(bytes){let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s)}
+async function refreshVault(){try{let r=await fetch('/voice/vault-state');let j=await r.json();document.getElementById('setup').style.display=j.setup_open?'block':'none';document.getElementById('login').style.display=j.configured&&!j.setup_open?'block':'none';document.getElementById('state').textContent=j.setup_open?'Vault setup open. Create master password now.':j.configured?'Vault ready. Log in anytime with master password.':'Vault not set up. Ask Phoenix to open secure setup.'}catch(e){document.getElementById('state').textContent='Vault check failed.'}}
+refreshVault();
+document.getElementById('create').onclick=async()=>{try{await post('/voice/setup/complete',{password:document.getElementById('newpass').value,confirm_password:document.getElementById('confirmpass').value});document.getElementById('newpass').value='';document.getElementById('confirmpass').value='';await refreshVault();document.getElementById('state').textContent='Vault created. Log in with master password.'}catch(e){document.getElementById('state').textContent=e.message}};
+document.getElementById('logout').onclick=async()=>{try{await post('/voice/logout',{},true)}catch{}session='';sessionStorage.removeItem('phoenixVoiceSession');location.reload()};
+document.getElementById('start').onclick=async()=>{try{
+let login=await post('/voice/login',{password:document.getElementById('password').value});session=login.session;sessionStorage.setItem('phoenixVoiceSession',session);document.getElementById('password').value='';document.getElementById('logout').style.display='block';
+let stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
+let track=stream.getAudioTracks()[0];document.getElementById('device').textContent='Device: '+(track.label||'Real phone microphone');
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(SR){let rec=new SR();rec.continuous=true;rec.interimResults=true;rec.onresult=e=>{transcript='';for(let r of e.results)transcript+=r[0].transcript;document.getElementById('transcript').textContent=transcript};try{rec.start()}catch{}}
+let ctx=new AudioContext();await ctx.resume();let src=ctx.createMediaStreamSource(stream);let node=ctx.createScriptProcessor(4096,1,1);src.connect(node);node.connect(ctx.destination);
+node.onaudioprocess=async e=>{let input=e.inputBuffer.getChannelData(0);let sum=0,peak=0;for(let v of input){sum+=v*v;peak=Math.max(peak,Math.abs(v))}let rms=Math.sqrt(sum/input.length);let bars=wave.children;for(let i=0;i<bars.length;i++)bars[i].style.height=Math.max(4,Math.min(90,4+rms*500*(0.5+Math.random())))+'px';
+document.getElementById('state').textContent=(rms>0.01?'Listening · speech':'Listening · silence')+' · RMS '+rms.toFixed(4)+' · peak '+peak.toFixed(3);
+let pcm=downsample(input,ctx.sampleRate);await post('/voice/audio',{pcm_base64:b64(new Uint8Array(pcm.buffer)),device_label:track.label||'Real phone microphone',transcript},true).catch(err=>document.getElementById('state').textContent=err.message)};
+}catch(e){document.getElementById('state').textContent='Microphone failed: '+e.name+' '+e.message}};
+</script></body></html>`;
+    return new Response(html,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','content-security-policy':"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:"}});
   }
 
   async createPair(request) {
@@ -407,6 +571,15 @@ export class Relay {
         return jsonResponse({ok: false, error: 'method is not allowed'}, 405);
       }
       if (url.pathname === '/agent') return this.connectAgent(request);
+      if (url.pathname === '/voice') return this.voicePage();
+      if (url.pathname === '/voice/setup/begin') return this.beginVaultSetup(request);
+      if (url.pathname === '/voice/setup/complete') return this.completeVaultSetup(request);
+      if (url.pathname === '/voice/setup/reset') return this.resetVaultSetup(request);
+      if (url.pathname === '/voice/login') return this.loginVoice(request);
+      if (url.pathname === '/voice/logout') return this.logoutVoice(request);
+      if (url.pathname === '/voice/vault-state') return jsonResponse(await this.vaultState());
+      if (url.pathname === '/voice/audio') return this.acceptPhoneAudio(request);
+      if (url.pathname === '/voice/state') return jsonResponse(this.voiceState());
       if (url.pathname === '/pair/create') return this.createPair(request);
       if (url.pathname === '/pair/redeem') return this.redeemPair(request);
       if (url.pathname === '/health') {
@@ -423,7 +596,9 @@ export class Relay {
           audio_stale: audio.stale,
           frame_count: this.frameCount,
           audio_count: this.audioCount,
+          relay_counters: this.relayCounters(),
           pending_count: this.pending.size,
+          phone_voice: this.voiceState(),
           lanes: [
             'live_visual_stream', 'live_audio_stream',
             'agent_perception_reasoning', 'computer_actions',
@@ -434,7 +609,7 @@ export class Relay {
       if (url.pathname === '/latest-frame' ||
           url.pathname === '/latest-audio') {
         const kind = url.pathname === '/latest-frame' ? 'frame' : 'audio';
-        const latest = this.freshLatest(kind);
+        const latest = kind==='audio' && this.latestPhoneAudio && Date.now()-this.latestPhoneAudio.captured_at_ms<=AUDIO_STALE_MS ? {value:{...this.latestPhoneAudio,tokens:[],age_ms:Date.now()-this.latestPhoneAudio.captured_at_ms},ageMs:Date.now()-this.latestPhoneAudio.captured_at_ms,stale:false} : this.freshLatest(kind);
         if (!latest.value) {
           return jsonResponse({
             ok: false,
@@ -459,6 +634,8 @@ export class Relay {
           audio_stale: audio.stale,
           frame_count: this.frameCount,
           audio_count: this.audioCount,
+          relay_counters: this.relayCounters(),
+          phone_voice: this.voiceState(),
           overlap: true,
         });
       }
@@ -474,6 +651,8 @@ export class Relay {
   }
 }
 
+export class RelayVoice extends Relay {}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -484,7 +663,7 @@ export default {
     if (!env.PHOENIX_GATE || typeof env.PHOENIX_GATE !== 'string') {
       return jsonResponse({ok: false, error: 'relay gate is not configured'}, 503);
     }
-    const isRedeem = url.pathname === '/pair/redeem' && request.method === 'POST';
+    const isRedeem = (url.pathname === '/pair/redeem' && request.method === 'POST') || url.pathname === '/voice' || url.pathname === '/voice/setup/complete' || url.pathname === '/voice/login' || url.pathname === '/voice/logout' || url.pathname === '/voice/vault-state' || url.pathname === '/voice/audio';
     if (!isRedeem) {
       const authorization = request.headers.get('authorization') || '';
       const authorized = await timingSafeEqualText(

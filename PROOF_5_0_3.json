@@ -1,0 +1,46 @@
+{
+  "version": "5.0.3",
+  "commit": "62d45cffae7067a0bf63bd4649e511b333e5b48a",
+  "actions_run": 50117077440,
+  "actions_conclusion": "success",
+  "release": "https://github.com/novamailinc/PhoenixVision/releases/tag/v5.0.3",
+  "windows_exe": {
+    "url": "https://github.com/novamailinc/PhoenixVision/releases/download/v5.0.3/PhoenixVision.exe",
+    "signed_out_status": 200,
+    "bytes": 83669728,
+    "mib": 79.79,
+    "sha256": "19e5e3512084fc5d9d7409b21b9fcc3736bb1049ed41de17d48716fc2285148c",
+    "header": "MZ"
+  },
+  "linux_deb": {
+    "signed_out_status": 200,
+    "bytes": 316515334,
+    "mib": 301.85,
+    "sha256": "00d9bc5cf88f977e46510677c6219020c53a7f613ffd644f6c1f3a7df1292992",
+    "header": "ar archive"
+  },
+  "installed_deb_browser_path": {
+    "test_audio_source_label": "Fake Default Audio Input",
+    "test_audio_source_scope": "automated proof only through real browser getUserMedia path, not shipped fake",
+    "waveform_bars": 48,
+    "waveform_min_height": 4,
+    "waveform_max_height": 58,
+    "chunks_before": 1,
+    "chunks_after": 12,
+    "rms": 0.189333,
+    "peak": 0.296173,
+    "speech_chunks": 12,
+    "level_percent": 94.6697,
+    "listening_state": "LISTENING SPEECH",
+    "frame_age_ms_in_screenshot": 31.52,
+    "cursor_overlay_running": true,
+    "cursor_overlay_frames": 107,
+    "screenshot": "proof_waveform_5_0_3.png"
+  },
+  "local_full_suite_before_5_0_3_ui_state_fix": "290 tests OK skipped 4",
+  "honest_limits": [
+    "Physical PC microphone speech through relay remains final proof after Zenas installs 5.0.3 and speaks.",
+    "Windows cursor overlay running state remains PC proof after install.",
+    "No fake microphone, mock backend or mock frontend ships in product."
+  ]
+}

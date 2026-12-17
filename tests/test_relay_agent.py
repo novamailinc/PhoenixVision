@@ -1,4 +1,8 @@
+import asyncio
 import importlib.util
+import itertools
+import json
+import time
 import unittest
 from pathlib import Path
 
@@ -112,6 +116,104 @@ class RelayAgentAllowlistTests(unittest.TestCase):
         self.assertFalse(relay_agent.is_allowed_route(None, "/api/health"))
         self.assertFalse(relay_agent.is_allowed_route("GET", None))
         self.assertFalse(relay_agent.is_allowed_route("GET", 123))
+
+
+class RelaySenderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_control_and_audio_beat_frame_latest_only(self):
+        sent = []
+        gate = asyncio.Event()
+
+        class Socket:
+            async def send(self, text):
+                if not sent:
+                    await gate.wait()
+                sent.append(json.loads(text))
+
+        counters = relay_agent.RelayCounters()
+        sender = relay_agent.RelaySender(Socket(), counters)
+        await sender.start()
+        try:
+            await sender.send_json(
+                {"type": "frame", "sequence": 1},
+                priority=sender.FRAME, stream_kind="frame")
+            await asyncio.sleep(0.02)
+            await sender.send_json(
+                {"type": "frame", "sequence": 2},
+                priority=sender.FRAME, stream_kind="frame")
+            await sender.send_json(
+                {"type": "frame", "sequence": 3},
+                priority=sender.FRAME, stream_kind="frame")
+            await sender.send_json(
+                {"type": "audio_tokens", "sequence": 1},
+                priority=sender.AUDIO, stream_kind="audio")
+            await sender.send_json(
+                {"id": "control", "status": 200},
+                priority=sender.CONTROL)
+            gate.set()
+            await asyncio.wait_for(sender.queue.join(), timeout=2)
+        finally:
+            await sender.close()
+        self.assertEqual(
+            [item.get("id") or item.get("type") for item in sent],
+            ["frame", "control", "audio_tokens", "frame"])
+        self.assertEqual(sent[-1]["sequence"], 3)
+        self.assertEqual(counters.values["frame_dropped_obsolete"], 1)
+        self.assertEqual(counters.values["frame_sent"], 2)
+        self.assertEqual(counters.values["control_sent"], 1)
+
+    async def test_send_stall_raises_for_reconnect(self):
+        class Socket:
+            async def send(self, _text):
+                await asyncio.sleep(10)
+
+        counters = relay_agent.RelayCounters()
+        sender = relay_agent.RelaySender(
+            Socket(), counters, send_timeout=0.01)
+        await sender.start()
+        try:
+            await sender.send_json(
+                {"type": "frame", "sequence": 1},
+                priority=sender.FRAME, stream_kind="frame")
+            with self.assertRaises(RuntimeError):
+                await asyncio.wait_for(sender.worker_task, timeout=2)
+        finally:
+            await sender.close()
+        self.assertEqual(counters.values["frame_send_stalls"], 1)
+
+    async def test_frame_timestamp_is_capture_completion(self):
+        sent = []
+
+        class Socket:
+            async def send(self, text):
+                sent.append(json.loads(text))
+
+        def slow_request(*_args):
+            time.sleep(0.05)
+            return 200, b"jpeg", "image/jpeg"
+
+        original = relay_agent.http_request
+        relay_agent.http_request = slow_request
+        counters = relay_agent.RelayCounters()
+        sender = relay_agent.RelaySender(Socket(), counters)
+        await sender.start()
+        task = asyncio.create_task(relay_agent.frame_loop(
+            sender, "http://127.0.0.1:8765", {},
+            itertools.count(1), counters, request_timeout=1))
+        try:
+            deadline = time.time() + 2
+            while not sent and time.time() < deadline:
+                await asyncio.sleep(0.01)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await sender.close()
+            relay_agent.http_request = original
+        self.assertTrue(sent)
+        self.assertGreaterEqual(sent[0]["capture_duration_ms"], 40)
+        self.assertEqual(sent[0]["captured_at_ms"],
+                         sent[0]["capture_completed_at_ms"])
+        self.assertLess(abs(time.time() * 1000 -
+                            sent[0]["captured_at_ms"]), 1000)
 
 
 if __name__ == "__main__":

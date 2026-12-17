@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Relay agent between the gated worker and the local Phoenix Vision app.
 
-Every blocking HTTP call runs in a worker thread. Every websocket send
-passes through one lock. Forwarded requests must match one exact method
-and path pair from the allowlist below.
+Control responses have priority over audio, and audio has priority over
+frames. Only the newest unsent frame is retained. Every local request and
+websocket send is time bounded, so a stalled stream reconnects instead of
+blocking control or accumulating obsolete sight.
 """
 
 import argparse
@@ -170,17 +171,128 @@ def backoff_delay(attempt, cap=60.0):
     return base + random.uniform(0, base * 0.25)
 
 
+class RelayCounters:
+    """Exact stream counters shared by every relay task."""
+
+    FIELDS = (
+        "frame_captured", "frame_sent", "frame_rejected_local",
+        "frame_dropped_obsolete", "frame_send_stalls",
+        "audio_captured", "audio_sent", "audio_rejected_local",
+        "audio_dropped_obsolete", "audio_send_stalls",
+        "control_sent", "control_send_stalls", "reconnects",
+    )
+
+    def __init__(self):
+        self.values = {field: 0 for field in self.FIELDS}
+
+    def add(self, field, amount=1):
+        self.values[field] = int(self.values.get(field, 0)) + amount
+
+    def snapshot(self):
+        return dict(self.values)
+
+
 class RelaySender:
-    """One lock owns every websocket send from every task."""
+    """Priority websocket sender with latest only frame replacement.
 
-    def __init__(self, websocket):
+    Priority zero is control, one is audio and two is frame. A queued
+    frame or audio batch is replaced by a newer batch of the same kind,
+    never accumulated. The worker owns the socket send, so producers do
+    not wait behind a slow frame. A send timeout raises and the outer
+    connection loop reconnects cleanly.
+    """
+
+    CONTROL = 0
+    AUDIO = 1
+    FRAME = 2
+
+    def __init__(self, websocket, counters=None, send_timeout=2.0):
         self.websocket = websocket
-        self.lock = asyncio.Lock()
+        self.counters = counters or RelayCounters()
+        self.send_timeout = float(send_timeout)
+        self.queue = asyncio.PriorityQueue(maxsize=64)
+        self.queued_streams = {}
+        self.order = itertools.count()
+        self.worker_task = None
+        self.closed = False
 
-    async def send_json(self, payload):
-        text = json.dumps(payload, separators=(",", ":"))
-        async with self.lock:
-            await self.websocket.send(text)
+    async def start(self):
+        if self.worker_task is None:
+            self.worker_task = asyncio.create_task(self._worker())
+
+    async def close(self):
+        self.closed = True
+        if self.worker_task is not None:
+            self.worker_task.cancel()
+            await asyncio.gather(self.worker_task, return_exceptions=True)
+            self.worker_task = None
+
+    def _enqueue(self, priority, payload, stream_kind=None):
+        if self.closed:
+            raise RuntimeError("relay sender is closed")
+        item = [priority, next(self.order), payload, stream_kind, True]
+        if stream_kind:
+            previous = self.queued_streams.get(stream_kind)
+            if previous is not None and previous[4]:
+                previous[4] = False
+                self.counters.add(stream_kind + "_dropped_obsolete")
+            self.queued_streams[stream_kind] = item
+        try:
+            self.queue.put_nowait(item)
+        except asyncio.QueueFull:
+            if stream_kind:
+                item[4] = False
+                self.counters.add(stream_kind + "_dropped_obsolete")
+                return False
+            raise RuntimeError("relay control queue is full")
+        return True
+
+    async def send_json(self, payload, priority=None, stream_kind=None):
+        kind = stream_kind or payload.get("type")
+        if priority is None:
+            if kind == "frame":
+                priority = self.FRAME
+                stream_kind = "frame"
+            elif kind == "audio_tokens":
+                priority = self.AUDIO
+                stream_kind = "audio"
+            else:
+                priority = self.CONTROL
+                stream_kind = None
+        if isinstance(payload, dict):
+            payload = dict(payload)
+            payload["relay_stats"] = self.counters.snapshot()
+        return self._enqueue(priority, payload, stream_kind)
+
+    async def _worker(self):
+        while True:
+            _priority, _order, payload, stream_kind, active = \
+                await self.queue.get()
+            try:
+                if not active:
+                    continue
+                if stream_kind:
+                    queued = self.queued_streams.get(stream_kind)
+                    if queued is not None and queued[1] == _order:
+                        self.queued_streams.pop(stream_kind, None)
+                text = json.dumps(payload, separators=(",", ":"))
+                try:
+                    await asyncio.wait_for(
+                        self.websocket.send(text),
+                        timeout=self.send_timeout)
+                except asyncio.TimeoutError as exc:
+                    field = (stream_kind or "control") + "_send_stalls"
+                    self.counters.add(field)
+                    raise RuntimeError(
+                        "relay websocket send stalled") from exc
+                if stream_kind == "frame":
+                    self.counters.add("frame_sent")
+                elif stream_kind == "audio":
+                    self.counters.add("audio_sent")
+                else:
+                    self.counters.add("control_sent")
+            finally:
+                self.queue.task_done()
 
 
 def http_request(url, method="GET", data=None, headers=None, timeout=25):
@@ -227,52 +339,82 @@ def response_payload(request_id, status, body, content_type):
     return payload
 
 
-async def frame_loop(sender, engine_base, engine_headers, sequence):
+async def frame_loop(sender, engine_base, engine_headers, sequence,
+                     counters=None, request_timeout=3.0):
+    counters = counters or sender.counters
     attempt = 0
     url = engine_base + "/frame?format=jpeg&quality=64&max_width=1024"
     while True:
-        captured_at_ms = int(time.time() * 1000)
+        started = time.monotonic()
         try:
-            _status, data, _content_type = await asyncio.to_thread(
-                http_request, url, "GET", None, engine_headers, 10
-            )
+            status, data, content_type = await asyncio.wait_for(
+                asyncio.to_thread(
+                    http_request, url, "GET", None, engine_headers,
+                    request_timeout),
+                timeout=request_timeout + 0.5)
+            # Stamp only after capture and encode have completed. The
+            # old start stamp made a slow local capture look stale to
+            # the relay even when the returned frame was fresh.
+            captured_at_ms = int(time.time() * 1000)
+            if status != 200 or not data or \
+                    "image/jpeg" not in str(content_type).lower():
+                counters.add("frame_rejected_local")
+                raise ValueError("local frame response was rejected")
         except Exception:
             await asyncio.sleep(backoff_delay(attempt, cap=15))
             attempt += 1
             continue
         attempt = 0
+        counters.add("frame_captured")
         await sender.send_json(
             {
                 "type": "frame",
                 "format": "jpeg",
                 "data": base64.b64encode(data).decode("ascii"),
                 "captured_at_ms": captured_at_ms,
+                "capture_completed_at_ms": captured_at_ms,
+                "capture_duration_ms": round(
+                    (time.monotonic() - started) * 1000, 3),
                 "sequence": next(sequence),
-            }
+            },
+            priority=RelaySender.FRAME,
+            stream_kind="frame",
         )
-        elapsed = time.time() - captured_at_ms / 1000
+        elapsed = time.monotonic() - started
         await asyncio.sleep(max(0.02, 0.083 - elapsed))
 
 
-async def audio_loop(sender, engine_base, engine_headers, sequence):
+async def audio_loop(sender, engine_base, engine_headers, sequence,
+                     counters=None, request_timeout=3.0):
+    counters = counters or sender.counters
     attempt = 0
     url = engine_base + "/audio_tokens?seconds=2&require_wake=0"
     while True:
-        captured_at_ms = int(time.time() * 1000)
+        started = time.monotonic()
         try:
-            _status, body, _content_type = await asyncio.to_thread(
-                http_request, url, "GET", None, engine_headers, 10
-            )
+            status, body, _content_type = await asyncio.wait_for(
+                asyncio.to_thread(
+                    http_request, url, "GET", None, engine_headers,
+                    request_timeout),
+                timeout=request_timeout + 0.5)
+            captured_at_ms = int(time.time() * 1000)
+            if status != 200:
+                counters.add("audio_rejected_local")
+                raise ValueError("local audio response was rejected")
             payload = json.loads(body)
             if not isinstance(payload, dict):
+                counters.add("audio_rejected_local")
                 raise ValueError("audio payload is invalid")
         except Exception:
             await asyncio.sleep(backoff_delay(attempt, cap=30))
             attempt += 1
             continue
         tokens = payload.get("tokens") or []
-        if tokens:
+        transcript = payload.get("transcript") or {}
+        if tokens or transcript.get("partial_text") or \
+                transcript.get("final_text"):
             attempt = 0
+            counters.add("audio_captured")
             await sender.send_json(
                 {
                     "type": "audio_tokens",
@@ -280,12 +422,19 @@ async def audio_loop(sender, engine_base, engine_headers, sequence):
                     "count": len(tokens),
                     "transport": payload.get("transport", "pcm_stream"),
                     "microphone": payload.get("microphone"),
-                    "browser_microphone": payload.get("browser_microphone"),
+                    "browser_microphone": payload.get(
+                        "browser_microphone"),
+                    "transcript": transcript,
                     "source": payload.get("source"),
                     "acoustic_features_are_speech_tokens": False,
                     "captured_at_ms": captured_at_ms,
+                    "capture_completed_at_ms": captured_at_ms,
+                    "capture_duration_ms": round(
+                        (time.monotonic() - started) * 1000, 3),
                     "sequence": next(sequence),
-                }
+                },
+                priority=RelaySender.AUDIO,
+                stream_kind="audio",
             )
             await asyncio.sleep(0.05)
         elif not payload.get("available"):
@@ -318,12 +467,15 @@ async def handle_request(sender, local_base, message, semaphore):
             raise ValueError("content type is not allowed")
         headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
         async with semaphore:
-            status, response_body, response_type = await asyncio.to_thread(
-                http_request, local_base + path, method, data, headers, 25
-            )
+            status, response_body, response_type = await asyncio.wait_for(
+                asyncio.to_thread(
+                    http_request, local_base + path, method, data,
+                    headers, 10),
+                timeout=10.5)
         await sender.send_json(
-            response_payload(request_id, status, response_body, response_type)
-        )
+            response_payload(request_id, status, response_body,
+                             response_type),
+            priority=RelaySender.CONTROL)
     except ValueError as error:
         await sender.send_json(
             {
@@ -344,17 +496,22 @@ async def handle_request(sender, local_base, message, semaphore):
         )
 
 
-async def serve_connection(websocket, local_base, engine_base, engine_headers):
-    sender = RelaySender(websocket)
+async def serve_connection(websocket, local_base, engine_base,
+                           engine_headers, counters=None):
+    counters = counters or RelayCounters()
+    sender = RelaySender(websocket, counters=counters)
+    await sender.start()
     semaphore = asyncio.Semaphore(8)
     background = {
-        asyncio.create_task(
-            frame_loop(sender, engine_base, engine_headers, itertools.count(1))
-        ),
-        asyncio.create_task(
-            audio_loop(sender, engine_base, engine_headers, itertools.count(1))
-        ),
+        asyncio.create_task(frame_loop(
+            sender, engine_base, engine_headers, itertools.count(1),
+            counters)),
+        asyncio.create_task(audio_loop(
+            sender, engine_base, engine_headers, itertools.count(1),
+            counters)),
     }
+    if sender.worker_task is not None:
+        background.add(sender.worker_task)
     pending = set()
     receive_task = asyncio.create_task(websocket.recv())
     try:
@@ -392,11 +549,12 @@ async def serve_connection(websocket, local_base, engine_base, engine_headers):
                         "id": message["id"],
                         "status": 503,
                         "body": json.dumps(
-                            {"ok": False, "error": "too many pending requests"}
+                            {"ok": False,
+                             "error": "too many pending requests"}
                         ),
                         "content_type": "application/json",
-                    }
-                )
+                    },
+                    priority=RelaySender.CONTROL)
                 continue
             task = asyncio.create_task(
                 handle_request(sender, local_base, message, semaphore)
@@ -409,6 +567,7 @@ async def serve_connection(websocket, local_base, engine_base, engine_headers):
         await asyncio.gather(
             receive_task, *(background | pending), return_exceptions=True
         )
+        await sender.close()
 
 
 async def main():
@@ -438,6 +597,7 @@ async def main():
     import websockets
 
     attempt = 0
+    counters = RelayCounters()
     while True:
         connected_at = None
         try:
@@ -450,12 +610,12 @@ async def main():
             ) as websocket:
                 connected_at = time.monotonic()
                 await serve_connection(
-                    websocket, local_base, engine_base, engine_headers
-                )
+                    websocket, local_base, engine_base, engine_headers,
+                    counters)
         except asyncio.CancelledError:
             raise
         except Exception:
-            pass
+            counters.add("reconnects")
         if connected_at is not None and time.monotonic() - connected_at >= 30:
             attempt = 0
         await asyncio.sleep(backoff_delay(attempt, cap=60))

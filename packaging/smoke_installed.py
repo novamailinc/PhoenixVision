@@ -112,6 +112,11 @@ def check_console_markers(html):
         ("browser state endpoint",
          "/api/microphone/browser_state" in html),
         ("live waveform", "micWaveform" in html and "pushWaveform" in html),
+        ("browser speech recognition",
+         "SpeechRecognition" in html and "webkitSpeechRecognition" in html),
+        ("transcript endpoint", "/api/microphone/transcript" in html),
+        ("recognition unavailable state",
+         "Speech recognition unavailable" in html),
     ]
     for label, present in checks:
         require(present, "console is missing %s" % label)
@@ -224,6 +229,33 @@ def check_browser_ingest(console):
             "audio_tokens route failed: %r" % (audio,))
     print("PASS audio_tokens ok available=%s count=%s source=%s" % (
         audio.get("available"), audio.get("count"), audio.get("source")))
+    partial = console.json("/api/microphone/transcript", {
+        "available": True, "status": "listening",
+        "partial_text": "Phoenix can you", "final_text": "",
+        "device_label": "Smoke speech device"})
+    require(partial.get("transcript", {}).get("partial_text") ==
+            "Phoenix can you",
+            "partial transcript was not stored: %r" % (partial,))
+    final = console.json("/api/microphone/transcript", {
+        "available": True, "status": "listening", "partial_text": "",
+        "final_text": "Phoenix can you hear me",
+        "device_label": "Smoke speech device"})
+    transcript = final.get("transcript") or {}
+    require(transcript.get("final_text") == "Phoenix can you hear me",
+            "final transcript was not stored: %r" % (final,))
+    require(int(transcript.get("partial_count") or 0) >= 1 and
+            int(transcript.get("final_count") or 0) >= 1,
+            "transcript counts did not rise: %r" % (transcript,))
+    print("PASS transcript partial and final counts=%s/%s" % (
+        transcript.get("partial_count"), transcript.get("final_count")))
+    unavailable = console.json("/api/microphone/transcript", {
+        "available": False, "status": "unavailable",
+        "error": "SpeechRecognition unavailable in this browser"})
+    require(unavailable.get("transcript", {}).get("status") ==
+            "unavailable",
+            "unavailable recognition state was not exact: %r" %
+            (unavailable,))
+    print("PASS transcript unavailable exact state")
     status, preview = console.request(
         "/api/stream?seconds=1&fps=5&width=640&quality=60", timeout=20)
     require(status == 200 and len(preview) > 100,
@@ -367,7 +399,7 @@ def check_fake_microphone(console, mode, screenshot=""):
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", default="http://127.0.0.1:8766")
-    parser.add_argument("--expected-version", default="5.0.3")
+    parser.add_argument("--expected-version", default="5.0.4")
     parser.add_argument("--fake-mic", choices=("auto", "off", "require"),
                         default="auto")
     parser.add_argument("--require-overlay-running", action="store_true")

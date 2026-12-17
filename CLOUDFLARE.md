@@ -38,3 +38,9 @@ Tunnel token through secure entry when the tunnel is created.
 Free subdomain route
 
 Zenas owns no domain. Phoenix Vision uses cursor.kilomene1960.workers.dev as the free gated Cloudflare subdomain. The PC agent connects outbound by secure WebSocket to that relay. Phoenix connects to the same gated relay. No domain purchase. No SSH. No Tailscale.
+
+## Master password vault voice login
+
+Phone voice no longer uses one time codes. Phoenix opens a 15 minute secure setup window through the gated relay. Zenas opens https://cursor.kilomene1960.workers.dev/voice and creates the master password on that HTTPS page only. The password never goes through chat, files, or logs. The relay stores only a PBKDF2 SHA256 verifier with random salt and 50000 iterations, the inside the Cloudflare Workers WebCrypto PBKDF2 maximum and free CPU budget in Durable Object storage.
+
+After setup, Zenas logs in anytime on the voice page with the master password, then connects the real phone microphone. Sessions last 12 hours, are stored hashed, and logout revokes the session. Five failed logins lock the vault for 15 minutes, with rate limits on setup and login. Recovery is Phoenix opening a new gated setup window, Zenas setting a new master password on the page, and all old sessions are revoked.

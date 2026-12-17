@@ -59,7 +59,7 @@ except Exception:  # pragma: no cover
     DirectTransportServer = None  # type: ignore
 
 
-VERSION = "5.0.3"
+VERSION = "5.0.4"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -1807,6 +1807,12 @@ class BridgeState:
         "last_seen_epoch": 0.0, "last_speech_epoch": 0.0,
         "rms": 0.0, "peak": 0.0, "speech_chunks": 0,
         "silence_chunks": 0, "error": "",
+        "recognition_available": False,
+        "recognition_status": "checking",
+        "recognition_error": "",
+        "partial_text": "", "final_text": "",
+        "partial_count": 0, "final_count": 0,
+        "transcript_sequence": 0, "transcript_epoch": 0.0,
     })
     audio_poll_lock: threading.Lock = field(default_factory=threading.Lock)
     concurrent_controller: Any = None
@@ -2072,6 +2078,17 @@ class BridgeState:
             state["device_label"] = str(payload.get("device_label", state.get("device_label", "")))[:300]
             state["track_label"] = str(payload.get("track_label", state.get("track_label", "")))[:300]
             state["error"] = str(payload.get("error", ""))[:500]
+            if "recognition_available" in payload:
+                state["recognition_available"] = bool(
+                    payload.get("recognition_available"))
+            if "recognition_status" in payload:
+                status = str(payload.get("recognition_status", ""))[:80]
+                if status in ("checking", "available", "listening",
+                              "unavailable", "error", "stopped"):
+                    state["recognition_status"] = status
+            if "recognition_error" in payload:
+                state["recognition_error"] = str(
+                    payload.get("recognition_error", ""))[:500]
             if payload.get("running") is False:
                 state["running"] = False
             if state["device_id"]:
@@ -2080,6 +2097,100 @@ class BridgeState:
                 self.settings["microphone_device_label"] = state["device_label"]
         return {"ok": True, "microphone": self._microphone_combined_state(),
                 "browser_microphone": self._browser_microphone_snapshot()}
+
+    def _transcript_snapshot(self) -> Dict[str, Any]:
+        browser = self._browser_microphone_snapshot()
+        return {
+            "source": "browser_speech_recognition",
+            "available": bool(browser.get("recognition_available")),
+            "status": browser.get("recognition_status", "checking"),
+            "error": browser.get("recognition_error", ""),
+            "partial_text": browser.get("partial_text", ""),
+            "final_text": browser.get("final_text", ""),
+            "partial_count": int(browser.get("partial_count", 0)),
+            "final_count": int(browser.get("final_count", 0)),
+            "sequence": int(browser.get("transcript_sequence", 0)),
+            "epoch": float(browser.get("transcript_epoch", 0.0)),
+            "device_label": browser.get("device_label", ""),
+        }
+
+    def browser_transcript(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Accept real browser speech recognition beside real PCM.
+
+        Partial and final results are separate events. Unsupported or
+        failed recognition reports its exact state and never invents
+        words. PCM capture continues through browser_microphone_ingest.
+        """
+        if not isinstance(payload, dict):
+            raise ValueError("browser transcript payload must be an object")
+        if not self._observation_allowed():
+            raise PermissionError("observation is not enabled")
+        if self.settings.get("voice_muted"):
+            raise PermissionError("microphone listening is muted")
+        available = bool(payload.get("available", True))
+        status = str(payload.get("status", "listening" if available
+                                     else "unavailable"))[:80]
+        if status not in ("checking", "available", "listening",
+                          "unavailable", "error", "stopped"):
+            raise ValueError("recognition status is invalid")
+        error = str(payload.get("error", ""))[:500]
+        if not available and status == "listening":
+            status = "unavailable"
+        events: List[Dict[str, Any]] = []
+        accepted = []
+        for kind in ("partial", "final"):
+            text = " ".join(str(payload.get(kind + "_text", "")).split())
+            if len(text) > 4000:
+                raise ValueError("transcript text is too long")
+            if text:
+                accepted.append((kind, text))
+        # A single text field with partial flag is accepted for simple
+        # clients, while the console sends both fields distinctly.
+        single = " ".join(str(payload.get("text", "")).split())
+        if single and not accepted:
+            if len(single) > 4000:
+                raise ValueError("transcript text is too long")
+            accepted.append(
+                ("partial" if payload.get("partial", True) else "final",
+                 single))
+        if accepted and not available:
+            raise ValueError(
+                "transcript text cannot arrive when recognition is "
+                "unavailable")
+        now = time.time()
+        with self.lock:
+            state = self.browser_microphone
+            state["recognition_available"] = available
+            state["recognition_status"] = status
+            state["recognition_error"] = error
+            if payload.get("device_label"):
+                state["device_label"] = str(
+                    payload["device_label"])[:300]
+            for kind, text in accepted:
+                if kind == "partial":
+                    if text != state.get("partial_text"):
+                        state["partial_count"] = int(
+                            state.get("partial_count", 0)) + 1
+                    state["partial_text"] = text
+                else:
+                    state["final_text"] = text
+                    state["partial_text"] = ""
+                    state["final_count"] = int(
+                        state.get("final_count", 0)) + 1
+                state["transcript_sequence"] = int(
+                    state.get("transcript_sequence", 0)) + 1
+                state["transcript_epoch"] = now
+        if self.audio_engine is not None:
+            for kind, text in accepted:
+                events.extend(self.audio_engine.feed_transcript(
+                    text, partial=kind == "partial"))
+        return {"ok": True, "accepted": bool(accepted),
+                "events": events,
+                "transcript": self._transcript_snapshot(),
+                "browser_microphone":
+                    self._browser_microphone_snapshot(),
+                "audio_stream": self.audio_engine.state()
+                if self.audio_engine else None}
 
     def browser_microphone_ingest(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Ingest PCM captured by the local console browser.
@@ -2209,7 +2320,8 @@ class BridgeState:
             return {"ok": True, "available": False, "tokens": [], "count": 0,
                     "error": "microphone capture unavailable in this build",
                     "transport": "pcm_stream",
-                    "acoustic_features_are_speech_tokens": False}
+                    "acoustic_features_are_speech_tokens": False,
+                    "transcript": self._transcript_snapshot()}
         if not self.settings.get("observation_enabled") and not (
                 self.refresh_armed()
                 and self.armed_scope in ("voice", "full")):
@@ -2217,12 +2329,14 @@ class BridgeState:
                     "count": 0,
                     "error": "observation is not enabled",
                     "transport": "pcm_stream",
-                    "acoustic_features_are_speech_tokens": False}
+                    "acoustic_features_are_speech_tokens": False,
+                    "transcript": self._transcript_snapshot()}
         if self.settings.get("voice_muted"):
             return {"ok": True, "available": False, "tokens": [], "count": 0,
                     "error": "microphone listening is muted",
                     "transport": "pcm_stream",
-                    "acoustic_features_are_speech_tokens": False}
+                    "acoustic_features_are_speech_tokens": False,
+                    "transcript": self._transcript_snapshot()}
         with self.audio_poll_lock:
             self.audio_engine.require_wake = require_wake
             self.audio_engine.awake = not require_wake
@@ -2248,7 +2362,8 @@ class BridgeState:
                             "microphone": self._microphone_combined_state(),
                             "browser_microphone": browser,
                             "transport": "pcm_stream",
-                            "acoustic_features_are_speech_tokens": False}
+                            "acoustic_features_are_speech_tokens": False,
+                    "transcript": self._transcript_snapshot()}
             deadline = time.time() + min(float(seconds), 2.0)
             chunks = self.audio_engine.buffer.drain(limit=200)
             while not chunks and time.time() < deadline:
@@ -2263,7 +2378,8 @@ class BridgeState:
                     "source": self._microphone_combined_state()["source"],
                     "audio_stream": self.audio_engine.state(),
                     "transport": "pcm_stream",
-                    "acoustic_features_are_speech_tokens": False}
+                    "acoustic_features_are_speech_tokens": False,
+                    "transcript": self._transcript_snapshot()}
 
     def audio_interface_negotiate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         self.require_scope(("voice", "full"))
@@ -2643,6 +2759,7 @@ class BridgeState:
             "audio_stream": self.audio_engine.state() if self.audio_engine else None,
             "microphone": self._microphone_combined_state(),
             "browser_microphone": self._browser_microphone_snapshot(),
+            "transcript": self._transcript_snapshot(),
             "microphone_error": self.microphone_error,
             "cursor_overlay": (
                 self.cursor_overlay.status()
@@ -4456,7 +4573,7 @@ class BridgeState:
 
 _QUIET_HTTP_PATHS = ("/frame", "/audio_tokens", "/state", "/stream",
                      "/health", "/microphone_state", "/microphone/browser",
-                     "/microphone/browser_state")
+                     "/microphone/browser_state", "/microphone/transcript")
 
 
 def http_log_suppressed(message: str) -> bool:
@@ -4927,6 +5044,8 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                     result = state.browser_microphone_ingest(payload)
                 elif parsed.path == "/microphone/browser_state":
                     result = state.browser_microphone_state(payload)
+                elif parsed.path == "/microphone/transcript":
+                    result = state.browser_transcript(payload)
                 elif parsed.path == "/microphone/start":
                     result = state.microphone_start(payload)
                 elif parsed.path == "/microphone/stop":

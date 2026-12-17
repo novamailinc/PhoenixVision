@@ -6,7 +6,7 @@ on:
 permissions:
   contents: write
 env:
-  PHOENIX_VERSION: '5.0.3'
+  PHOENIX_VERSION: '5.0.4'
 concurrency:
   group: phoenixvision-release
   cancel-in-progress: false
@@ -74,7 +74,7 @@ jobs:
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
-          name: PhoenixVision-windows-5.0.3
+          name: PhoenixVision-windows-5.0.4
           path: dist/PhoenixVision.exe
           if-no-files-found: error
   build-linux:
@@ -94,7 +94,7 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1920x1080x24" python -m unittest discover -s tests
       - name: Build fresh DEB
         env:
-          PHOENIX_EXPECTED_VERSION: '5.0.3'
+          PHOENIX_EXPECTED_VERSION: '5.0.4'
         run: |
           rm -rf dist
           bash packaging/build_deb.sh dist
@@ -128,14 +128,14 @@ jobs:
       - name: Upload waveform screenshot
         uses: actions/upload-artifact@v4
         with:
-          name: PhoenixVision-waveform-5.0.3
+          name: PhoenixVision-waveform-5.0.4
           path: /tmp/phoenix-waveform.png
           if-no-files-found: error
       - name: Upload DEB
         uses: actions/upload-artifact@v4
         with:
-          name: PhoenixVision-linux-5.0.3
-          path: dist/phoenix-vision_5.0.3_amd64.deb
+          name: PhoenixVision-linux-5.0.4
+          path: dist/phoenix-vision_5.0.4_amd64.deb
           if-no-files-found: error
   release:
     needs: [build-windows, build-linux]
@@ -146,25 +146,24 @@ jobs:
           path: artifacts
       - name: Verify release assets
         run: |
-          test -f artifacts/PhoenixVision-windows-5.0.3/PhoenixVision.exe
-          test -f "artifacts/PhoenixVision-linux-5.0.3/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
+          test -f artifacts/PhoenixVision-windows-5.0.4/PhoenixVision.exe
+          test -f "artifacts/PhoenixVision-linux-5.0.4/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
           test "$(find artifacts -name 'phoenix-vision_*_amd64.deb' | wc -l)" -eq 1
-          ls -lh artifacts/PhoenixVision-windows-5.0.3/PhoenixVision.exe \
-            "artifacts/PhoenixVision-linux-5.0.3/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
-          sha256sum artifacts/PhoenixVision-windows-5.0.3/PhoenixVision.exe \
-            "artifacts/PhoenixVision-linux-5.0.3/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
+          ls -lh artifacts/PhoenixVision-windows-5.0.4/PhoenixVision.exe \
+            "artifacts/PhoenixVision-linux-5.0.4/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
+          sha256sum artifacts/PhoenixVision-windows-5.0.4/PhoenixVision.exe \
+            "artifacts/PhoenixVision-linux-5.0.4/phoenix-vision_${PHOENIX_VERSION}_amd64.deb"
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.0.3
-          name: Phoenix Vision 5.0.3
+          tag_name: v5.0.4
+          name: Phoenix Vision 5.0.4
           body: |
-            Phoenix Vision 5.0.3 makes browser microphone capture primary.
-            The console selects the exact microphone device with getUserMedia, shows a live level meter and waveform bars, and streams PCM to the browser ingest endpoint with speech energy state.
-            Sounddevice remains fallback only.
+            Phoenix Vision 5.0.4 fixes stale relay frames and PC transcripts.
+            Relay frames are stamped when capture completes, local requests and websocket sends are bounded, obsolete frames are dropped latest only, control and audio have priority, stalled sends reconnect, and exact counters are exposed.
+            PC browser speech recognition sends partial and final transcripts beside real PCM, with exact unavailable state when the browser does not support recognition.
             Windows PhoenixVision.exe and Linux phoenix-vision DEB both built fresh and smoke tested in Actions.
-            The DEB install smoke checks console microphone controls, browser ingest speech energy, cursor overlay state, preview stream, and a fake microphone browser run when Chromium is available.
             Download only the file for your computer. It starts disarmed.
           files: |
-            artifacts/PhoenixVision-windows-5.0.3/PhoenixVision.exe
-            artifacts/PhoenixVision-linux-5.0.3/phoenix-vision_5.0.3_amd64.deb
+            artifacts/PhoenixVision-windows-5.0.4/PhoenixVision.exe
+            artifacts/PhoenixVision-linux-5.0.4/phoenix-vision_5.0.4_amd64.deb
