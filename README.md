@@ -1,3 +1,7 @@
+## Version 5.0.8 direct persistent Phoenix streaming session
+
+Phoenix holds one direct connection and every lane stays live on it. Frame, audio, transcript, decision, action, verification and heartbeat run as separate lanes over the binary transport, so a spoken wake command reaches decision and action with no chat turn in between. The engine producer now pushes real PCM chunks and partial plus final transcript events on the same held connection beside screen frames. The session reconnects with bounded backoff, resumes with session id and acknowledgement cursor, falls back to a fresh hello when the engine restarted, heartbeats with measured round trips, and journals every stage. Wake gating and stop are safety only. Phoenix supplies the decision provider and owns reasoning. No keyword planning ships. Detail in [RELEASE_NOTES_5_0_8.md](RELEASE_NOTES_5_0_8.md). Proof in [PROOF_5_0_8.json](PROOF_5_0_8.json).
+
 ## Version 5.0.7 safety blockers fixed
 
 Arm and mode authority stay on the computer. The relay can disarm and stop, and it can act only inside a session Zenas armed locally in a mode Zenas chose locally. Relay arm and relay settings requests are refused in the worker and in the relay agent. Guide and dry run hold every mutating path, including direct actions, published controller actions, concurrent proposals and browser actions. Local full access aligns the visible mode to full takeover, and choosing guide or dry run locally ends full takeover at once.

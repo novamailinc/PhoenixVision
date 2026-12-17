@@ -1,0 +1,83 @@
+{
+  "version": "5.0.7",
+  "generation": 2,
+  "sequence": 0,
+  "mode": "drive",
+  "armed": false,
+  "armed_scope": "view",
+  "full_takeover": false,
+  "last_instruction": "Move to the Proof Button, click it, then use keyboard navigation",
+  "last_result": {},
+  "metrics": {
+    "action_latency": {
+      "count": 0,
+      "average_ms": 0.0,
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "maximum_ms": 0.0
+    },
+    "frame_age": {
+      "count": 0,
+      "average_ms": 0.0,
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "maximum_ms": 0.0
+    },
+    "interrupt": {
+      "count": 2,
+      "average_ms": 0.011,
+      "p50_ms": 0.009,
+      "p95_ms": 0.014,
+      "maximum_ms": 0.014
+    },
+    "counters": {
+      "interrupts": 2,
+      "actions_dropped_on_interrupt": 0
+    }
+  },
+  "cursor": {
+    "state": "paused",
+    "x": 250,
+    "y": 202,
+    "label": "Emergency stop",
+    "changed_at": 1797541736.8015442,
+    "virtual_cursor": {
+      "mode": "background",
+      "user_cursor_untouched": true,
+      "context_count": 1,
+      "max_contexts": 32,
+      "contexts": [
+        {
+          "id": "primary",
+          "agent": "phoenix",
+          "window_id": null,
+          "window_title": "",
+          "state": "paused",
+          "label": "Emergency stop",
+          "x": 250.0,
+          "y": 202.0,
+          "target_x": 250.0,
+          "target_y": 202.0,
+          "moving": false,
+          "movement_progress": 1.0,
+          "pressed": false,
+          "press_scale": 1.0,
+          "pulse_progress": 0.0,
+          "visible": true,
+          "guide": null,
+          "trail_points": 6,
+          "accent": [
+            100,
+            116,
+            139
+          ],
+          "changed_at": 1797541736.801564
+        }
+      ]
+    }
+  },
+  "queue": [],
+  "correction_keys": [],
+  "executed_records": [],
+  "saved_at": 1797541736.8017519
+}

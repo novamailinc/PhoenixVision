@@ -1,0 +1,12 @@
+import fs from 'node:fs';
+import {Relay} from '/usr/lib/phoenix-vision/cloudflare/worker.js';
+const frames = JSON.parse(fs.readFileSync("/home/hatch/workspace/phoenixvision/software/proof_frame_stream/relay_frames.json", 'utf8'));
+const state = {storage: {get: async () => null, put: async () => {}, delete: async () => {}}};
+const relay = new Relay(state, {PHOENIX_GATE: 'proof'});
+relay.agent = {};
+for (const frame of frames) relay.acceptStreamMessage(relay.agent, frame);
+const health = await relay.handle(new Request('http://relay/health'));
+const body = await health.json();
+const perception = await relay.handle(new Request('http://relay/perception'));
+const perceptionBody = await perception.json();
+console.log(JSON.stringify({health_status: health.status, perception_status: perception.status, frame_count: relay.frameCount, frame_age_ms: body.frame_age_ms, frame_stale: body.frame_stale, last_sequence: body.relay_counters.last_frame_sequence, rejections: body.relay_counters.stream_rejections, perception_sequence: perceptionBody.frame.sequence, perception_age_ms: perceptionBody.frame.age_ms, clock_offset_ms: perceptionBody.frame.clock_offset_ms}));

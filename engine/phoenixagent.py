@@ -415,8 +415,16 @@ class AgentSession:
         msg = self._envelope("audio_observation", dict(observation))
         return self._enqueue(msg, droppable=True)
 
-    def publish_transcript(self, text: str, partial: bool,
-                           stable_text: str = "") -> Dict[str, Any]:
+    def transcript_message(self, text: str, partial: bool,
+                           stable_text: str = "",
+                           extra: Optional[Dict[str, Any]] = None
+                           ) -> Dict[str, Any]:
+        """Build one transcript envelope without queueing it.
+
+        The direct transport producer pushes this envelope itself.
+        Queueing it here too would deliver the same words twice when
+        the next inbound heartbeat drains session outbound.
+        """
         if not isinstance(text, str) or not isinstance(partial, bool) \
                 or not isinstance(stable_text, str):
             raise ProtocolError("bad_message", "transcript fields are invalid")
@@ -427,11 +435,20 @@ class AgentSession:
                 self.dropped_observations += 1
             return {"type": "transcript_observation", "dropped": True,
                     "reason": "authentication required before transcript"}
-        msg = self._envelope("transcript_observation", {
+        payload = {
             "text": text, "partial": partial, "stable_text": stable_text,
             "stop_safety_command": is_stop_command(text),
             "note": "observation for the agent, no local intent decision",
-        })
+        }
+        if extra:
+            payload.update(extra)
+        return self._envelope("transcript_observation", payload)
+
+    def publish_transcript(self, text: str, partial: bool,
+                           stable_text: str = "") -> Dict[str, Any]:
+        msg = self.transcript_message(text, partial, stable_text)
+        if msg.get("dropped"):
+            return msg
         return self._enqueue(msg, droppable=True)
 
     # actions from Muse to the body --------------------------------

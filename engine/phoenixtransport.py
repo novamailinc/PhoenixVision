@@ -939,7 +939,14 @@ class DirectTransportClient:
         self.screen_frames_received = 0
         self.audio_frames_received = 0
         self.transcripts: deque = deque(maxlen=128)
+        self.transcripts_received = 0
+        self.last_received_sequence = -1
+        self.heartbeats_sent = 0
+        self.heartbeat_acks = 0
+        self.last_heartbeat_ack_ns = 0
         self._screen_condition = threading.Condition()
+        self._audio_condition = threading.Condition()
+        self._transcript_condition = threading.Condition()
         self.assembler = CompositeAssembler() if CompositeAssembler else None
         self.latest_composite: Optional[Dict[str, Any]] = None
         self._composite_condition = threading.Condition()
@@ -955,6 +962,11 @@ class DirectTransportClient:
         self._heartbeat_stop = threading.Event()
         self._heartbeat_thread: Optional[threading.Thread] = None
 
+    @property
+    def connected(self) -> bool:
+        return bool(self._running and self._conn is not None
+                    and self.welcome and not self.welcome.get("error"))
+
     def connect(self, timeout: float = 5.0) -> Dict[str, Any]:
         timeout = _valid_operation_timeout(timeout)
         if self._conn is not None:
@@ -967,6 +979,18 @@ class DirectTransportClient:
             self._waiters.clear()
             self._results.clear()
             self._acks.clear()
+            # A reconnect must never satisfy a waiter with sight,
+            # sound or words from the previous connection.
+            self.latest_screen = None
+            self.latest_audio = None
+            self.latest_composite = None
+            self.screen_frames_received = 0
+            self.audio_frames_received = 0
+            self.transcripts.clear()
+            self.transcripts_received = 0
+            self._resync_requested_for = -1
+            if CompositeAssembler is not None:
+                self.assembler = CompositeAssembler()
         conn = socket.create_connection((self.host, self.port),
                                         timeout=timeout)
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -1029,6 +1053,7 @@ class DirectTransportClient:
                     "task_id": "", "generation": self.generation,
                     "payload": {},
                 })
+                self.heartbeats_sent += 1
             except Exception:
                 return
 
@@ -1065,6 +1090,10 @@ class DirectTransportClient:
             self._screen_condition.notify_all()
         with self._composite_condition:
             self._composite_condition.notify_all()
+        with self._audio_condition:
+            self._audio_condition.notify_all()
+        with self._transcript_condition:
+            self._transcript_condition.notify_all()
 
     def _next_sequence(self) -> int:
         with self._lock:
@@ -1111,6 +1140,10 @@ class DirectTransportClient:
                 self._screen_condition.notify_all()
             with self._composite_condition:
                 self._composite_condition.notify_all()
+            with self._audio_condition:
+                self._audio_condition.notify_all()
+            with self._transcript_condition:
+                self._transcript_condition.notify_all()
 
     def _read_frames(self, conn: socket.socket) -> None:
         while self._running and self._conn is conn:
@@ -1129,6 +1162,11 @@ class DirectTransportClient:
             if authenticated and isinstance(generation, int) \
                     and not isinstance(generation, bool) and generation >= 0:
                 self.generation = max(self.generation, generation)
+            wire_sequence = frame.get("sequence", 0)
+            if isinstance(wire_sequence, int) \
+                    and not isinstance(wire_sequence, bool):
+                self.last_received_sequence = max(
+                    self.last_received_sequence, wire_sequence)
             if kind == "screen_observation":
                 captured = header.get("captured_monotonic_ns",
                                       frame["sent_monotonic_ns"])
@@ -1181,13 +1219,31 @@ class DirectTransportClient:
                             except Exception:
                                 pass
             elif kind == "audio_observation":
-                self.latest_audio = frame
-                self.audio_frames_received += 1
+                captured = header.get("captured_monotonic_ns",
+                                      frame["sent_monotonic_ns"])
+                if isinstance(captured, bool) \
+                        or not isinstance(captured, (int, float)) \
+                        or not math.isfinite(float(captured)):
+                    captured = frame["sent_monotonic_ns"]
+                frame["audio_age_ms"] = round(max(
+                    0.0, (frame["received_monotonic_ns"]
+                          - float(captured)) / 1e6), 3)
+                with self._audio_condition:
+                    self.latest_audio = frame
+                    self.audio_frames_received += 1
+                    self._audio_condition.notify_all()
             elif kind == "pong":
                 self._last_pong = (frame["sequence"],
                                    frame["received_monotonic_ns"])
+            elif kind == "heartbeat_ack":
+                self.heartbeat_acks += 1
+                self.last_heartbeat_ack_ns = \
+                    frame["received_monotonic_ns"]
             elif kind == "transcript_observation":
-                self.transcripts.append(header)
+                with self._transcript_condition:
+                    self.transcripts.append(header)
+                    self.transcripts_received += 1
+                    self._transcript_condition.notify_all()
             elif kind == "welcome":
                 payload = header.get("payload")
                 if not isinstance(payload, dict):
@@ -1252,6 +1308,40 @@ class DirectTransportClient:
                 if remaining <= 0:
                     return None
                 self._screen_condition.wait(remaining)
+
+    def wait_audio(self, after_count: int = 0,
+                   timeout: float = 5.0) -> Optional[Dict[str, Any]]:
+        """Block for the next audio chunk past a received count."""
+        if isinstance(after_count, bool) \
+                or not isinstance(after_count, int) or after_count < 0:
+            raise TransportError("after count must be a nonnegative integer")
+        deadline = time.monotonic() + _valid_operation_timeout(timeout)
+        with self._audio_condition:
+            while True:
+                if self.audio_frames_received > after_count \
+                        and self.latest_audio is not None:
+                    return self.latest_audio
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not self._running:
+                    return None
+                self._audio_condition.wait(remaining)
+
+    def wait_transcript(self, after_count: int = 0,
+                        timeout: float = 5.0) -> Optional[Dict[str, Any]]:
+        """Block for the next transcript observation past a count."""
+        if isinstance(after_count, bool) \
+                or not isinstance(after_count, int) or after_count < 0:
+            raise TransportError("after count must be a nonnegative integer")
+        deadline = time.monotonic() + _valid_operation_timeout(timeout)
+        with self._transcript_condition:
+            while True:
+                if self.transcripts_received > after_count \
+                        and self.transcripts:
+                    return self.transcripts[-1]
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not self._running:
+                    return None
+                self._transcript_condition.wait(remaining)
 
     def mark_handoff(self, stage: str) -> int:
         """Stamp a host side handoff stage in monotonic ns.

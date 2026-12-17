@@ -59,7 +59,7 @@ except Exception:  # pragma: no cover
     DirectTransportServer = None  # type: ignore
 
 
-VERSION = "5.0.7"
+VERSION = "5.0.8"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -5370,14 +5370,24 @@ class BridgeState:
         result = server.start()
         self.transport_server = server
 
+        cursors = {"audio": -1, "transcript": 0}
+
         def producer() -> None:
             while self.transport_server is server:
                 if not server.state()["connected"]:
+                    # Reconnect starts from fresh sight, sound and
+                    # words. Old cursors would replay stale speech.
+                    cursors["audio"] = -1
+                    with self.lock:
+                        cursors["transcript"] = (
+                            self.transcript_next_sequence - 1)
                     time.sleep(0.05)
                     continue
                 started = time.perf_counter()
                 try:
                     self._push_transport_screen(server)
+                    self._push_transport_audio(server, cursors)
+                    self._push_transport_transcripts(server, cursors)
                 except Exception:
                     time.sleep(0.05)
                 fps = float(self.settings.get("stream_fps", 24))
@@ -5445,6 +5455,55 @@ class BridgeState:
         packet = self.visual_context_packet(force=False)
         if packet is not None:
             server.push_screen(packet.metadata(), packet.data)
+
+    def _push_transport_audio(self, server: Any,
+                              cursors: Dict[str, int]) -> None:
+        """Push new real PCM chunks without draining the relay buffer."""
+        if self.audio_engine is None:
+            return
+        chunks = [chunk for chunk in self.audio_engine.buffer.chunks
+                  if int(getattr(chunk, "sequence", -1)) > cursors["audio"]]
+        for chunk in chunks[-20:]:
+            metadata = {
+                "sequence": int(chunk.sequence),
+                "captured_monotonic_ns": int(
+                    float(chunk.capture_monotonic) * 1e9),
+                "captured_at_epoch": float(chunk.capture_epoch),
+                "sample_rate": int(chunk.sample_rate),
+                "channels": int(chunk.channels),
+                "encoding": str(chunk.encoding),
+                "transport": "pcm_stream",
+                "acoustic_features_are_speech_tokens": False,
+            }
+            if server.push_audio(metadata, bytes(chunk.pcm)):
+                cursors["audio"] = int(chunk.sequence)
+
+    def _push_transport_transcripts(self, server: Any,
+                                    cursors: Dict[str, int]) -> None:
+        """Push new partial and final words on the held connection."""
+        self._load_transcript_queue()
+        with self.lock:
+            events = [dict(item) for item in self.transcript_events
+                      if int(item.get("sequence", 0))
+                      > cursors["transcript"]]
+        session = self.agent()
+        for event in events[:50]:
+            message = session.transcript_message(
+                str(event.get("text", "")),
+                bool(event.get("partial", True)),
+                str(event.get("text", "")) if event.get("partial") else "",
+                extra={
+                    "event_id": event.get("event_id", ""),
+                    "engine_sequence": int(event.get("sequence", 0)),
+                    "utterance_id": event.get("utterance_id", ""),
+                    "source": event.get("source", ""),
+                    "device_label": event.get("device_label", ""),
+                    "epoch": event.get("epoch", 0.0),
+                })
+            if message.get("dropped"):
+                return
+            if server.push_message(message):
+                cursors["transcript"] = int(event.get("sequence", 0))
 
     def perform_batch(self, actions: Any) -> Dict[str, Any]:
         if not isinstance(actions, list) or not actions:

@@ -1,0 +1,480 @@
+{
+  "relay_agent": "/home/hatch/workspace/phoenixvision/software/cloudflare/agent.py",
+  "base_url": "http://127.0.0.1:8766",
+  "steps": [
+    {
+      "name": "starts_disarmed",
+      "version": "5.0.6",
+      "backend": "x11_native",
+      "cursor": {
+        "x": 640,
+        "y": 400
+      },
+      "action_count": 0
+    },
+    {
+      "name": "disarmed_move_refused",
+      "status": 403,
+      "error": "the Phoenix Vision session is not armed"
+    },
+    {
+      "name": "relay_arm_acknowledged",
+      "status": 200,
+      "armed": true,
+      "scope": "full",
+      "seconds_left": 300
+    },
+    {
+      "name": "command_decision",
+      "command": "Move to the Proof Button, click it, then use keyboard navigation",
+      "observed_target": "Proof Button",
+      "target_centre": {
+        "x": 250,
+        "y": 202
+      },
+      "plan": [
+        "move",
+        "screenshot",
+        "click",
+        "tab",
+        "type",
+        "tab",
+        "space"
+      ]
+    },
+    {
+      "name": "mouse_move",
+      "cursor": {
+        "x": 250,
+        "y": 202
+      },
+      "action_count": 1,
+      "elapsed_ms": 15.91
+    },
+    {
+      "name": "companion_cursor_on_target",
+      "state": "done",
+      "x": 250,
+      "y": 202
+    },
+    {
+      "name": "screenshot",
+      "bytes": 26387,
+      "attempts": 2,
+      "path": "/home/hatch/workspace/phoenixvision/software/proof_control_cursor.png"
+    },
+    {
+      "name": "click",
+      "target_clicks": 1,
+      "cursor": {
+        "x": 250,
+        "y": 202
+      }
+    },
+    {
+      "name": "keyboard_tab_to_entry",
+      "focus": [
+        "button",
+        "entry"
+      ]
+    },
+    {
+      "name": "keyboard_type_and_correct",
+      "entry": "phoenix"
+    },
+    {
+      "name": "keyboard_tab_and_space",
+      "focus": [
+        "button",
+        "entry",
+        "second"
+      ],
+      "second_clicks": 1
+    },
+    {
+      "name": "screenshot_after_actions",
+      "bytes": 26928,
+      "attempts": 1,
+      "path": "/home/hatch/workspace/phoenixvision/software/proof_control_after.png"
+    },
+    {
+      "name": "emergency_stop_disarmed",
+      "armed": false
+    },
+    {
+      "name": "post_emergency_move_refused",
+      "status": 403
+    },
+    {
+      "name": "disarm_acknowledged",
+      "status": 200,
+      "armed": false,
+      "scope": "none"
+    }
+  ],
+  "target_geometry": {
+    "button": {
+      "x": 250,
+      "y": 202,
+      "width": 260,
+      "height": 64
+    },
+    "entry": {
+      "x": 300,
+      "y": 296,
+      "width": 360,
+      "height": 52
+    },
+    "second": {
+      "x": 250,
+      "y": 388,
+      "width": 260,
+      "height": 56
+    }
+  },
+  "version": "5.0.6",
+  "backend": "x11_native",
+  "decision": {
+    "command": "Move to the Proof Button, click it, then use keyboard navigation",
+    "observed_target": "Proof Button",
+    "target_centre": {
+      "x": 250,
+      "y": 202
+    },
+    "plan": [
+      "move",
+      "screenshot",
+      "click",
+      "tab",
+      "type",
+      "tab",
+      "space"
+    ]
+  },
+  "final_action_count": 8,
+  "acknowledgements": [
+    {
+      "id": "proof-1",
+      "method": "GET",
+      "path": "/api/state",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "version": "5.0.6",
+        "backend": "x11_native",
+        "armed": false,
+        "armed_scope": "none",
+        "full_takeover": false,
+        "action_count": 0,
+        "cursor": {
+          "x": 640,
+          "y": 400
+        }
+      }
+    },
+    {
+      "id": "proof-2",
+      "method": "POST",
+      "path": "/api/action",
+      "status": 403,
+      "body": {
+        "ok": false,
+        "error": "the Phoenix Vision session is not armed"
+      }
+    },
+    {
+      "id": "proof-3",
+      "method": "POST",
+      "path": "/api/arm",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "version": "5.0.6",
+        "backend": "x11_native",
+        "armed": true,
+        "armed_scope": "full",
+        "full_takeover": true,
+        "action_count": 0,
+        "cursor": {
+          "x": 640,
+          "y": 400
+        }
+      }
+    },
+    {
+      "id": "proof-4",
+      "method": "POST",
+      "path": "/api/controller/instruction",
+      "status": 200,
+      "body": {
+        "ok": true
+      }
+    },
+    {
+      "id": "proof-5",
+      "method": "POST",
+      "path": "/api/action",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "action_count": 1,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        },
+        "elapsed_ms": 15.91
+      }
+    },
+    {
+      "id": "proof-6",
+      "method": "GET",
+      "path": "/api/state",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "version": "5.0.6",
+        "backend": "x11_native",
+        "armed": true,
+        "armed_scope": "full",
+        "full_takeover": true,
+        "action_count": 1,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        }
+      }
+    },
+    {
+      "id": "proof-7",
+      "method": "GET",
+      "path": "/api/frame?format=png&max_width=1280",
+      "status": 200,
+      "body": null
+    },
+    {
+      "id": "proof-8",
+      "method": "GET",
+      "path": "/api/frame?format=png&max_width=1280",
+      "status": 200,
+      "body": null
+    },
+    {
+      "id": "proof-9",
+      "method": "POST",
+      "path": "/api/action",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "action_count": 2,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        },
+        "elapsed_ms": 17.71
+      }
+    },
+    {
+      "id": "proof-10",
+      "method": "POST",
+      "path": "/api/action",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "action_count": 3,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        },
+        "elapsed_ms": 1.09
+      }
+    },
+    {
+      "id": "proof-11",
+      "method": "POST",
+      "path": "/api/action",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "action_count": 4,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        },
+        "elapsed_ms": 4.43
+      }
+    },
+    {
+      "id": "proof-12",
+      "method": "POST",
+      "path": "/api/action",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "action_count": 5,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        },
+        "elapsed_ms": 1.31
+      }
+    },
+    {
+      "id": "proof-13",
+      "method": "POST",
+      "path": "/api/action",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "action_count": 6,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        },
+        "elapsed_ms": 1.33
+      }
+    },
+    {
+      "id": "proof-14",
+      "method": "POST",
+      "path": "/api/action",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "action_count": 7,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        },
+        "elapsed_ms": 4.09
+      }
+    },
+    {
+      "id": "proof-15",
+      "method": "POST",
+      "path": "/api/action",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "action_count": 8,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        },
+        "elapsed_ms": 1.31
+      }
+    },
+    {
+      "id": "proof-16",
+      "method": "GET",
+      "path": "/api/frame?format=png&max_width=1280",
+      "status": 200,
+      "body": null
+    },
+    {
+      "id": "proof-17",
+      "method": "GET",
+      "path": "/api/state",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "version": "5.0.6",
+        "backend": "x11_native",
+        "armed": false,
+        "armed_scope": "none",
+        "full_takeover": false,
+        "action_count": 8,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        }
+      }
+    },
+    {
+      "id": "proof-18",
+      "method": "POST",
+      "path": "/api/action",
+      "status": 403,
+      "body": {
+        "ok": false,
+        "error": "the Phoenix Vision session is not armed"
+      }
+    },
+    {
+      "id": "proof-19",
+      "method": "POST",
+      "path": "/api/arm",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "version": "5.0.6",
+        "backend": "x11_native",
+        "armed": true,
+        "armed_scope": "control",
+        "full_takeover": false,
+        "action_count": 8,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        }
+      }
+    },
+    {
+      "id": "proof-20",
+      "method": "POST",
+      "path": "/api/disarm",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "version": "5.0.6",
+        "backend": "x11_native",
+        "armed": false,
+        "armed_scope": "none",
+        "full_takeover": false,
+        "action_count": 8,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        }
+      }
+    },
+    {
+      "id": "proof-21",
+      "method": "GET",
+      "path": "/api/state",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "version": "5.0.6",
+        "backend": "x11_native",
+        "armed": false,
+        "armed_scope": "none",
+        "full_takeover": false,
+        "action_count": 8,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        }
+      }
+    },
+    {
+      "id": "proof-22",
+      "method": "POST",
+      "path": "/api/disarm",
+      "status": 200,
+      "body": {
+        "ok": true,
+        "version": "5.0.6",
+        "backend": "x11_native",
+        "armed": false,
+        "armed_scope": "none",
+        "full_takeover": false,
+        "action_count": 8,
+        "cursor": {
+          "x": 250,
+          "y": 202
+        }
+      }
+    }
+  ],
+  "ok": true
+}

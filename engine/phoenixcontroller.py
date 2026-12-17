@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-VERSION = "5.0.7"
+VERSION = "5.0.8"
 CURSOR_STATES = ("idle", "listening", "thinking", "working", "paused", "error", "done")
 PRIORITIES = {"stop": 0, "correction": 1, "user": 2, "background": 3}
 MODES = ("guide", "dry_run", "background", "drive", "full_takeover")

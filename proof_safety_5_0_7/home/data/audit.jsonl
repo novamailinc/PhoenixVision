@@ -1,0 +1,24 @@
+{"time": "2026-12-17T21:08:41.154079Z", "event": "settings_updated", "details": {"action_speed": "fastest", "mouse_speed": 5.0, "typing_speed": 5.0, "voice_muted": false, "custom_instruction_chars": 0, "frame_pump_fps": 60.0}}
+{"time": "2026-12-17T21:08:41.154534Z", "event": "privacy_updated", "details": {"zones": 0, "blocked_terms": 0}}
+{"time": "2026-12-17T21:08:41.203314Z", "event": "started", "details": {"backend": "x11_native", "hosts": ["127.0.0.1"], "port": 8765}}
+{"time": "2026-12-17T21:08:49.309433Z", "event": "settings_updated", "details": {"action_speed": "fastest", "mouse_speed": 5.0, "typing_speed": 5.0, "voice_muted": false, "custom_instruction_chars": 0, "frame_pump_fps": 60.0}}
+{"time": "2026-12-17T21:08:49.506278Z", "event": "transcript_handoff", "details": {"sequence": 1, "kind": "partial", "chars": 15, "decision": "handed"}}
+{"time": "2026-12-17T21:08:49.513178Z", "event": "transcript_handoff", "details": {"sequence": 2, "kind": "final", "chars": 23, "decision": "handed"}}
+{"time": "2026-12-17T21:08:52.730305Z", "event": "armed", "details": {"minutes": 5.0, "reason": "installed DEB local guide proof", "scope": "control", "full_takeover": false}}
+{"time": "2026-12-17T21:08:52.902170Z", "event": "armed", "details": {"minutes": 5.0, "reason": "installed DEB local full access proof", "scope": "full", "full_takeover": true}}
+{"time": "2026-12-17T21:08:52.923754Z", "event": "concurrent_stopped", "details": {}}
+{"time": "2026-12-17T21:08:52.928415Z", "event": "frame_pump_stopped", "details": {}}
+{"time": "2026-12-17T21:08:54.233955Z", "event": "controller_instruction", "details": {"chars": 64}}
+{"time": "2026-12-17T21:08:54.320280Z", "event": "action", "details": {"type": "move", "risk": "normal", "x": 250, "y": 202, "path_points": 9, "elapsed_ms": 15.65}}
+{"time": "2026-12-17T21:08:54.820154Z", "event": "action", "details": {"type": "click", "risk": "normal", "x": 250, "y": 202, "button": "left", "count": 1, "elapsed_ms": 14.75}}
+{"time": "2026-12-17T21:08:54.845288Z", "event": "action", "details": {"type": "click", "risk": "normal", "x": 250, "y": 202, "button": "left", "count": 1, "elapsed_ms": 14.91}}
+{"time": "2026-12-17T21:08:55.706662Z", "event": "action", "details": {"type": "key", "risk": "normal", "keys": ["tab"], "elapsed_ms": 0.76}}
+{"time": "2026-12-17T21:08:55.901150Z", "event": "action", "details": {"type": "type", "risk": "normal", "chars": 8, "elapsed_ms": 2.77}}
+{"time": "2026-12-17T21:08:55.911376Z", "event": "action", "details": {"type": "key", "risk": "normal", "keys": ["left"], "elapsed_ms": 1.05}}
+{"time": "2026-12-17T21:08:55.921801Z", "event": "action", "details": {"type": "key", "risk": "normal", "keys": ["backspace"], "elapsed_ms": 5.71}}
+{"time": "2026-12-17T21:08:56.021858Z", "event": "action", "details": {"type": "key", "risk": "normal", "keys": ["tab"], "elapsed_ms": 0.32}}
+{"time": "2026-12-17T21:08:56.032095Z", "event": "action", "details": {"type": "key", "risk": "normal", "keys": ["space"], "elapsed_ms": 5.54}}
+{"time": "2026-12-17T21:08:56.454085Z", "event": "disarmed", "details": {"reason": "emergency keyboard stop", "was_armed": true}}
+{"time": "2026-12-17T21:08:56.765526Z", "event": "armed", "details": {"minutes": 5.0, "reason": "installed DEB disarm proof", "scope": "control", "full_takeover": false}}
+{"time": "2026-12-17T21:08:56.801291Z", "event": "disarmed", "details": {"reason": "Emergency stop", "was_armed": true}}
+{"time": "2026-12-17T21:08:56.820450Z", "event": "disarmed", "details": {"reason": "control proof cleanup", "was_armed": false}}

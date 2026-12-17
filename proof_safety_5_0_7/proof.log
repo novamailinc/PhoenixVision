@@ -1,0 +1,22 @@
+PASS starts_disarmed {"action_count": 0, "backend": "x11_native", "cursor": {"x": 640, "y": 400}, "version": "5.0.7"}
+PASS disarmed_move_refused {"error": "the Phoenix Vision session is not armed", "status": 403}
+PASS relay_arm_refused {"status": 400}
+PASS relay_settings_refused {"status": 400}
+PASS guide_holds_relay_click {"error": "guide mode never executes click actions", "status": 403}
+PASS local_full_access_aligned {"armed": true, "effective_mode": "full_takeover", "scope": "full", "status": 200}
+PASS stale_frame_click_refused {"error": "stale frame refused for click: measured frame age 1296.2 exceeds 750.0 milliseconds; fetch a fresh frame first", "status": 403}
+PASS fresh_frame_fetched {"ok": true}
+PASS command_decision {"command": "Move to the Proof Button, click it, then use keyboard navigation", "observed_target": "Proof Button", "plan": ["move", "screenshot", "click", "tab", "type", "tab", "space"], "target_centre": {"x": 250, "y": 202}}
+PASS mouse_move {"action_count": 1, "cursor": {"x": 250, "y": 202}, "elapsed_ms": 15.65}
+PASS companion_cursor_on_target {"state": "done", "x": 250, "y": 202}
+PASS screenshot {"attempts": 1, "bytes": 25270, "path": "proof_safety_5_0_7/proof_cursor.png"}
+PASS click {"cursor": {"x": 250, "y": 202}, "target_clicks": 1}
+PASS duplicate_click_record_only {"duplicate": true, "target_clicks": 2}
+PASS keyboard_tab_to_entry {"focus": ["button", "entry"]}
+PASS keyboard_type_and_correct {"entry": "phoenix"}
+PASS keyboard_tab_and_space {"focus": ["button", "entry", "second"], "second_clicks": 1}
+PASS screenshot_after_actions {"attempts": 1, "bytes": 26928, "path": "proof_safety_5_0_7/proof_after.png"}
+PASS emergency_stop_disarmed {"armed": false}
+PASS post_emergency_move_refused {"status": 403}
+PASS disarm_acknowledged {"armed": false, "scope": "none", "status": 200}
+PASS installed control proof version 5.0.7

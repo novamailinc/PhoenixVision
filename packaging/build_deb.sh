@@ -53,18 +53,36 @@ for item in phoenix_vision_app.py phoenix_console.py PhoenixVision.pyw \
 done
 cp "$ROOT"/RELEASE_NOTES_*.md "$APP/" 2>/dev/null || true
 find "$APP" -type d -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null || true
-python3 -m pip install --quiet --target "$APP/vendor" \
-  'pillow>=10' 'numpy>=1.26,<2.3' websockets sounddevice python-xlib pyautogui playwright
+# Reuse an already downloaded vendor tree and browser when the
+# caller names them. Rebuilding for a small change must not burn
+# data downloading the same hundreds of megabytes again.
+if [ -n "${PHOENIX_VENDOR_DIR:-}" ]; then
+  test -d "$PHOENIX_VENDOR_DIR/playwright"
+  cp -r "$PHOENIX_VENDOR_DIR" "$APP/vendor"
+else
+  python3 -m pip install --quiet --target "$APP/vendor" \
+    'pillow>=10' 'numpy>=1.26,<2.3' websockets sounddevice python-xlib pyautogui playwright
+fi
 find "$APP/vendor" -type d -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null || true
 mkdir -p "$APP/browsers"
-PYTHONPATH="$APP/vendor" PLAYWRIGHT_BROWSERS_PATH="$APP/browsers" \
-  python3 -m playwright install chromium
+if [ -n "${PHOENIX_BROWSERS_DIR:-}" ]; then
+  test -n "$(find "$PHOENIX_BROWSERS_DIR" -maxdepth 2 -name 'chrome*' -o -maxdepth 2 -name 'headless_shell' | head -1)"
+  cp -r "$PHOENIX_BROWSERS_DIR"/. "$APP/browsers"/
+else
+  PYTHONPATH="$APP/vendor" PLAYWRIGHT_BROWSERS_PATH="$APP/browsers" \
+    python3 -m playwright install chromium
+fi
 cat > "$STAGE/usr/bin/phoenix-vision" <<'EOF'
 #!/bin/sh
 export PLAYWRIGHT_BROWSERS_PATH=/usr/lib/phoenix-vision/browsers
 exec python3 /usr/lib/phoenix-vision/phoenix_vision_app.py "$@"
 EOF
 chmod 755 "$STAGE/usr/bin/phoenix-vision"
+cat > "$STAGE/usr/bin/phoenix-session" <<'EOF'
+#!/bin/sh
+exec python3 /usr/lib/phoenix-vision/engine/phoenixsession.py "$@"
+EOF
+chmod 755 "$STAGE/usr/bin/phoenix-session"
 cp "$ROOT/packaging/phoenix-vision.png" \
   "$STAGE/usr/share/icons/hicolor/256x256/apps/phoenix-vision.png"
 cat > "$STAGE/usr/share/applications/phoenix-vision.desktop" <<'EOF'

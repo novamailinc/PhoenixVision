@@ -1,0 +1,129 @@
+{
+  "ok": true,
+  "version": "5.0.6",
+  "armed": false,
+  "stream_first_sequences": [
+    16,
+    22,
+    29,
+    34,
+    40,
+    45
+  ],
+  "stream_first_ages_ms": [
+    622.5,
+    309.56,
+    313.41,
+    396.39,
+    512.64,
+    236.43
+  ],
+  "stream_capture_ms": [
+    308.86,
+    9.18,
+    13.39,
+    27.55,
+    19.24,
+    22.69
+  ],
+  "stream_encode_ms": [
+    295.49,
+    290.16,
+    285.53,
+    299.46,
+    478.46,
+    209.75
+  ],
+  "stream_second_last_sequence": 97,
+  "stream_second_ages_ms": [
+    678.18,
+    323.4,
+    501.28,
+    524.73,
+    526.55,
+    317.4
+  ],
+  "frames_sent_before": 20,
+  "frames_sent_after": 43,
+  "last_frame_age_ms": 426.11,
+  "relay": {
+    "agent_frames_sent": 12,
+    "agent_sequences": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "agent_counters": {
+      "frame_captured": 12,
+      "frame_sent": 12,
+      "frame_rejected_local": 0,
+      "frame_dropped_obsolete": 0,
+      "frame_send_stalls": 0,
+      "audio_captured": 0,
+      "audio_sent": 0,
+      "audio_rejected_local": 0,
+      "audio_dropped_obsolete": 0,
+      "audio_send_stalls": 0,
+      "transcript_captured": 0,
+      "transcript_sent": 0,
+      "transcript_acked": 0,
+      "transcript_rejected_local": 0,
+      "control_sent": 0,
+      "control_send_stalls": 0,
+      "reconnects": 0
+    },
+    "capture_duration_ms_max": 896.546,
+    "worker": {
+      "health_status": 200,
+      "perception_status": 200,
+      "frame_count": 12,
+      "frame_age_ms": 8,
+      "frame_stale": false,
+      "last_sequence": 12,
+      "rejections": {
+        "frame_stale": 0,
+        "frame_future": 0,
+        "frame_sequence": 0,
+        "frame_invalid": 0,
+        "audio_stale": 0,
+        "audio_future": 0,
+        "audio_sequence": 0,
+        "audio_invalid": 0
+      },
+      "perception_sequence": 12,
+      "perception_age_ms": 27,
+      "clock_offset_ms": 60986
+    }
+  },
+  "console": {
+    "screenshot": "/home/hatch/workspace/phoenixvision/software/proof_frame_stream/installed_console_frame_stream.png",
+    "preview_distinct_colors": 3351,
+    "frame_age_label": "FRAME AGE 229.32 MS \u00b7 Ready \u00b7 5.0.6",
+    "visual_label": "Continuous \u00b7 69 frames",
+    "mode_label": "DISARMED",
+    "preview_natural_size": [
+      960,
+      540
+    ]
+  },
+  "microphone_started": false,
+  "relay_gate_configured": false,
+  "installed_deb": {
+    "package": "phoenix-vision",
+    "version": "5.0.6",
+    "architecture": "amd64",
+    "sha256": "57a8c3dbd051acb165732ea4c187cfe49f74aa44ac7c9ec62a4cf7cac84d8933",
+    "built_offline_from_installed_vendor": true,
+    "downloads": 0,
+    "removed_after_install_to_protect_disk": true
+  }
+}

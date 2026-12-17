@@ -1,0 +1,18 @@
+{"kind": "ready", "clicks": 0, "second_clicks": 0, "entry": "", "focus": []}
+{"kind": "focus_button", "clicks": 0, "second_clicks": 0, "entry": "", "focus": ["button"]}
+{"kind": "click", "clicks": 1, "second_clicks": 0, "entry": "", "focus": ["button"]}
+{"kind": "click", "clicks": 2, "second_clicks": 0, "entry": "", "focus": ["button"]}
+{"kind": "focus_entry", "clicks": 2, "second_clicks": 0, "entry": "", "focus": ["button", "entry"]}
+{"kind": "entry_key", "clicks": 2, "second_clicks": 0, "entry": "", "focus": ["button", "entry"]}
+{"kind": "entry_key", "clicks": 2, "second_clicks": 0, "entry": "p", "focus": ["button", "entry"]}
+{"kind": "entry_key", "clicks": 2, "second_clicks": 0, "entry": "ph", "focus": ["button", "entry"]}
+{"kind": "entry_key", "clicks": 2, "second_clicks": 0, "entry": "pho", "focus": ["button", "entry"]}
+{"kind": "entry_key", "clicks": 2, "second_clicks": 0, "entry": "phoe", "focus": ["button", "entry"]}
+{"kind": "entry_key", "clicks": 2, "second_clicks": 0, "entry": "phoen", "focus": ["button", "entry"]}
+{"kind": "entry_key", "clicks": 2, "second_clicks": 0, "entry": "phoeni", "focus": ["button", "entry"]}
+{"kind": "entry_key", "clicks": 2, "second_clicks": 0, "entry": "phoenix", "focus": ["button", "entry"]}
+{"kind": "entry_key", "clicks": 2, "second_clicks": 0, "entry": "phoenixx", "focus": ["button", "entry"]}
+{"kind": "entry_key", "clicks": 2, "second_clicks": 0, "entry": "phoenixx", "focus": ["button", "entry"]}
+{"kind": "entry_key", "clicks": 2, "second_clicks": 0, "entry": "phoenix", "focus": ["button", "entry"]}
+{"kind": "focus_second", "clicks": 2, "second_clicks": 0, "entry": "phoenix", "focus": ["button", "entry", "second"]}
+{"kind": "second_click", "clicks": 2, "second_clicks": 1, "entry": "phoenix", "focus": ["button", "entry", "second"]}
