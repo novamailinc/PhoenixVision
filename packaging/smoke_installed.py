@@ -325,6 +325,15 @@ def check_fake_microphone(console, mode, screenshot=""):
             level = page.evaluate(
                 "() => { const el = document.getElementById('micLevel');"
                 " return el ? el.style.width : ''; }")
+            page.wait_for_function(
+                "() => Array.from(document.querySelectorAll("
+                "'#micWaveform .waveBar')).filter("
+                "b => parseFloat(b.style.height || '4') > 18).length >= 24",
+                timeout=15000)
+            page.wait_for_function(
+                "() => document.getElementById('voiceState')"
+                ".textContent.includes('LISTENING')",
+                timeout=15000)
             heights = page.evaluate(
                 "() => Array.from(document.querySelectorAll("
                 "'#micWaveform .waveBar')).map("
@@ -356,7 +365,7 @@ def check_fake_microphone(console, mode, screenshot=""):
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", default="http://127.0.0.1:8766")
-    parser.add_argument("--expected-version", default="5.0.2")
+    parser.add_argument("--expected-version", default="5.0.3")
     parser.add_argument("--fake-mic", choices=("auto", "off", "require"),
                         default="auto")
     parser.add_argument("--require-overlay-running", action="store_true")
