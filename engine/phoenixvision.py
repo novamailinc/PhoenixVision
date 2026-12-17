@@ -4621,9 +4621,17 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                 elif parsed.path == "/settings":
                     result = state.update_settings(payload)
                 elif parsed.path == "/browser":
+                    browser_payload = payload.get("payload", {})
+                    if not isinstance(browser_payload, dict):
+                        browser_payload = {}
+                    if not browser_payload:
+                        browser_payload = {
+                            key: value for key, value in payload.items()
+                            if key != "action"
+                        }
                     result = state.browser(
                         str(payload.get("action", "status")),
-                        payload.get("payload", {}),
+                        browser_payload,
                     )
                 elif parsed.path == "/assert":
                     result = state.assert_state(payload)

@@ -24,7 +24,7 @@ python3 -m pip install --quiet --target "$APP/vendor" \
 find "$APP/vendor" -type d -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null || true
 mkdir -p "$APP/browsers"
 PYTHONPATH="$APP/vendor" PLAYWRIGHT_BROWSERS_PATH="$APP/browsers" \
-  python3 -m playwright install --only-shell chromium
+  python3 -m playwright install chromium
 cat > "$STAGE/usr/bin/phoenix-vision" <<'EOF'
 #!/bin/sh
 export PLAYWRIGHT_BROWSERS_PATH=/usr/lib/phoenix-vision/browsers
