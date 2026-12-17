@@ -2,6 +2,105 @@ Phoenix Vision
 
 Phoenix Vision is Windows computer use software built from the OpenAI computer use repository structure, stripped of the parts that cause lag and weak accuracy, then advanced with Phoenix as the agent and model.
 
+## Benchmark
+
+Phoenix Vision speed is measured in public with proof files in this repository. The numbers below come from the Linux proof runs recorded in [PROOF_4_5_0.json](PROOF_4_5_0.json), [PROOF_4_4_0.json](PROOF_4_4_0.json), [PROOF_LINUX_SPEED.json](PROOF_LINUX_SPEED.json), [PROOF_4_2_0.json](PROOF_4_2_0.json) and [PROOF_4_1_0.json](PROOF_4_1_0.json). [BENCHMARK.md](BENCHMARK.md) keeps the wider benchmark notes and targets.
+
+### Latest measured results, version 4.5.0
+
+| Area | Measured result | Proof detail |
+| --- | ---: | --- |
+| Mouse verified clicks | 2510.2 clicks a minute | 120 attempted, 120 received, mean 23.9 milliseconds a click |
+| Keyboard injection | 18713 characters a second | 1000 characters into a real text editor |
+| Keyboard received exact | 5371 characters a second | End to end receipt matched the sent text exactly |
+| Keyboard best same session trial | 36201 characters a second injection | 1000 characters exact in a text widget |
+| Live video stream | 11.4 frames a second | 90 frames and 90 packets in 7.919 seconds, resize and JPEG encode included |
+| XShm capture | 7.746 milliseconds mean | Maximum 59.566 milliseconds in the live stream loop |
+| Frame age | 78.01 milliseconds mean | Maximum 182.33 milliseconds in the live stream loop |
+| XShm crop capture | 0.426 milliseconds mean in proof file | 480 by 320 crop. The release run recorded 1.363 milliseconds |
+| Quiet screen deduplication | 20 of 20 | Empty XDamage meant no encode for quiet frames |
+| Stream bytes sent | 626348 bytes | 911757652 bytes saved against full frame transport in the proof calculation |
+| Audio pipeline | 2938 chunks a second in proof file | 5000 PCM chunks. The release run recorded 3137 chunks a second |
+| Long capture loop | 1500 frames | Resident memory 89.3 megabytes before and 89.3 megabytes after in proof file, two cached shared segments |
+| Test suite | 110 tests passed | Includes XShm and XDamage tests |
+
+### Mouse, drag, scroll, scheduler and interrupt
+
+| Run | Verified result | Detail |
+| --- | ---: | --- |
+| Version 4.5.0 native X11 grid | 2510.2 clicks a minute | 120 of 120 received, mean 23.9 milliseconds |
+| Version 4.4.0 XTest grid | 1347.7 clicks a minute | 337 attempted, 337 landed, 100 percent on target, mean 44.5 milliseconds |
+| Version 4.4.0 agent protocol clicks | 30 of 30 landed | Mean round trip 90.04 milliseconds through the formal Muse session interface |
+| Version 4.3.1 sustained grid, mouse speed 3 | 672.9 clicks a minute | 674 verified clicks in 60.1 seconds, 100 percent on target, mean latency 89.15 milliseconds, p95 latency 161.52 milliseconds, average travel 777.5 pixels |
+| Version 4.3.1 fastest grid, default mouse speed 1 | 334.2 clicks a minute | 100 percent on target, mean latency 179.54 milliseconds, average travel 806.5 pixels |
+| Version 4.3.1 burst grid | 661.5 clicks a minute | 15 second burst, 100 percent on target |
+| Version 4.3.1 same target burst | 2205.8 clicks a minute | 10 second burst, 100 percent on target |
+| Version 4.3.1 fast grid, mouse speed 1 | 184.7 clicks a minute | 100 percent on target |
+| Version 4.3.1 balanced grid, mouse speed 1 | 90.1 clicks a minute | Human pace setting, 100 percent on target |
+| Scheduler through persistent controller | 708.2 verified clicks a minute | 120 scheduled, 120 executed, 120 verified, mean action latency 83.264 milliseconds, p95 action latency 142.285 milliseconds |
+| Interrupt queued work | 2.632 milliseconds | 50 queued actions interrupted and all 50 dropped |
+| Drag | 279.7 drags a minute | 20 drags, 456 motion events received |
+| Scroll burst | 7845.1 scroll actions a minute | 20 actions, 60 wheel events received. This was a short burst, not a sustained minute |
+
+### Keyboard and clipboard
+
+| Run | Measured result | Detail |
+| --- | ---: | --- |
+| Version 4.5.0 keyboard injection | 18713 characters a second | 1000 characters |
+| Version 4.5.0 keyboard received exact | 5371 characters a second | Received text matched exactly |
+| Version 4.4.0 native XTest keyboard | 1515.5 characters a second | 53 characters, 58 key events, received exact |
+| Version 4.4.0 agent protocol keyboard | 1483.2 characters a second | 90674 key events a minute, received exact |
+| Version 4.3.1 typing | 178.6 characters a second | 57 characters, 59 key events received |
+| Clipboard set | 3.061 milliseconds mean | X selection clipboard, read back exact |
+| Native paste | 0.19 milliseconds | Paste verified by copy back |
+| Agent protocol paste | 85.66 milliseconds | Paste verified by copy back through the session interface |
+
+### Screen capture and live stream
+
+| Run | Measured result | Detail |
+| --- | ---: | --- |
+| Version 4.5.0 XShm full capture in stream loop | 7.746 milliseconds mean | MIT SHM shared memory through XShmGetImage, XDamage exact change rectangles |
+| Version 4.5.0 live stream frame age | 78.01 milliseconds mean, 182.33 milliseconds maximum | 90 frames, 90 packets, 11.4 frames a second end to end |
+| Version 4.5.0 crop 480 by 320 | 0.426 milliseconds mean in proof file | Release run recorded 1.363 milliseconds |
+| Version 4.4.0 crop 320 by 180 | 6.63 milliseconds mean | Xlib capture path before real XShm capture |
+| Version 4.4.0 crop 640 by 360 | 12.21 milliseconds mean | Xlib capture path before real XShm capture |
+| Version 4.3.1 crop 320 by 180 | 1.04 milliseconds mean | Low resolution crop path |
+| Version 4.3.1 crop 640 by 360 | 28.74 milliseconds mean | Low resolution crop path |
+| Version 4.3.1 full frame 1920 by 1080 | 1965.23 milliseconds mean | Old Xlib full frame path under software rendering, kept here to show the lag that XShm capture replaced |
+| Version 4.1.0 visual stream rehearsal | 60 frames offered, 38 sent, 23 deduplicated | Average frame age 19.52 milliseconds, maximum 90.41 milliseconds, 318000 bytes sent, 33985400 bytes saved |
+
+### Concurrent runtime and audio stream
+
+| Run | Measured result | Detail |
+| --- | ---: | --- |
+| Early action before sentence end | 77.12 milliseconds early action delay | Version 4.2.0 concurrent scenario |
+| Average action latency | 78.063 milliseconds | Maximum 352.931 milliseconds |
+| Maximum frame age at action | 295.325 milliseconds | Stale frames discarded 362, overlap events 352 |
+| Verification | 7 verified, 1 failed, 1 correction | Wrong tool mistake detected and corrected |
+| Audio stream rehearsal | 30 audio tokens, 3 partial transcripts, 3 early plans | 1 cancellation and 1 barge in |
+| Audio engine chunk processing, version 4.3.1 | 163540.3 chunks a second | Realtime factor 3270.8 on PCM chunk processing |
+| Audio pipeline, version 4.5.0 | 2938 chunks a second in proof file | 5000 chunks with buffering and backpressure. Release run recorded 3137 chunks a second |
+
+### Method and counting rule
+
+Environment for the Linux numbers was a Linux virtual machine with Xvfb virtual display at 1920 by 1080 and throttled shared CPU. The target grid application logged every landed click with cell identity. Only clicks received on the intended cell counted as verified. Attempted, landed and verified counts were tracked separately. Keyboard speed counted injection and end to end exact receipt separately, because injection alone can hide application lag. Live stream speed included capture, resize and JPEG encode. Frame age came from capture timestamps in stream packets. XDamage rectangles proved which screen regions changed. Quiet screens deduplicated when damage was empty.
+
+### Reproduce the proof runs
+
+Run from the repository root on a Linux X11 session or virtual display for the native Linux proof. Windows proof still needs a Windows PC run with Zenas approval.
+
+```text
+python3 tests/proof_xshm_xdamage.py
+python3 tests/proof_stream_audio.py
+python3 tests/proof_concurrent.py
+python3 tests/proof_published.py
+python3 -m unittest discover tests
+```
+
+### Honest limits
+
+Executor speed excludes model reasoning time between decisions, so these numbers are not a full task speed claim. This Linux box has no sound device, so persistent microphone capture, speaker playback and room echo remain unproven here even though the audio pipeline numbers above are measured. No Photoshop, browser or file manager is installed on this Linux box, so those exact applications remain unproven here. LibreOffice Writer opened no window within 60 seconds on this throttled box and was terminated, so real LibreOffice interaction is unproven here. No XFCE session is installed here. Windows PC install and test remain unproven until Zenas gives the go. Wayland is a separate backend and is refused plainly by the X11 path.
+
 What was stripped
 
 Responses API model loop. It caused network round trips, API key dependence, and slow screenshot turns.
