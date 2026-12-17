@@ -56,7 +56,7 @@ except Exception:  # pragma: no cover
     AgentProtocolError = Exception  # type: ignore
 
 
-VERSION = "4.4.0"
+VERSION = "4.5.0"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -2616,6 +2616,26 @@ class BridgeState:
     def visual_context_packet(self, force: bool = False):
         if self.visual_engine is None:
             raise RuntimeError("visual stream engine unavailable")
+        capture_frame = getattr(self.backend, "capture_frame", None)
+        if callable(capture_frame):
+            frame = capture_frame()
+            info = frame["info"]
+            return self.visual_engine.ingest(
+                info.origin_x, info.origin_y, info.width, info.height,
+                frame["pixels"],
+                rectangles=self._privacy_rectangles(info),
+                context_width=int(self.settings.get("context_width", 960)),
+                quality=int(self.settings.get("stream_quality", 72)),
+                prefer_hardware=bool(
+                    self.settings.get("prefer_hardware_encoder", False)),
+                force=force,
+                damage_regions=frame.get("damage_regions"),
+                capture_method=str(frame.get("capture_method", "")),
+                capture_ms=float(frame.get("capture_ms", 0.0)),
+                captured_monotonic=float(frame["captured_monotonic"]),
+                captured_epoch=float(frame["captured_epoch"]),
+                pixel_format=str(frame.get("pixel_format", "RGBA")),
+            )
         info, rgba = self.backend.screenshot_rgba()
         return self.visual_engine.ingest(
             info.origin_x, info.origin_y, info.width, info.height, rgba,
@@ -2630,7 +2650,10 @@ class BridgeState:
         self.require_scope(("view", "control", "full"))
         if self.visual_engine is None or plan_crop is None:
             raise RuntimeError("visual stream engine unavailable")
-        info, rgba = self.backend.screenshot_rgba()
+        info = self.backend.screen_info() \
+            if hasattr(self.backend, "screen_info") else None
+        if info is None:
+            info, _rgba = self.backend.screenshot_rgba()
         rect = payload.get("rect") if isinstance(payload.get("rect"), dict) else None
         crop = plan_crop(
             info.origin_x, info.origin_y, info.width, info.height,
@@ -2638,11 +2661,33 @@ class BridgeState:
             crop_width=int(payload.get("crop_width", 480)),
             crop_height=int(payload.get("crop_height", 320)), rect=rect,
         )
-        packet = self.visual_engine.crop_packet(
-            info.origin_x, info.origin_y, info.width, info.height, rgba, crop,
-            rectangles=self._privacy_rectangles(info),
-            quality=int(payload.get("quality", 88)),
-        )
+        region_capture = getattr(self.backend, "screenshot_region_rgba", None)
+        if callable(region_capture):
+            # Adaptive crop: read only the crop rectangle from the
+            # platform, never a full frame sliced down afterwards.
+            _crop_info, crop_rgba = region_capture(
+                crop["left"], crop["top"], crop["width"], crop["height"])
+            packet = self.visual_engine.crop_packet_region(
+                crop_rgba, crop,
+                rectangles=self._privacy_rectangles(info),
+                quality=int(payload.get("quality", 88)),
+                capture_method=str(
+                    getattr(self.backend, "capture_method", "")),
+                capture_ms=float(
+                    getattr(self.backend, "last_capture_ms", 0.0)),
+                captured_monotonic=getattr(
+                    self.backend, "last_captured_monotonic", None) or None,
+                captured_epoch=getattr(
+                    self.backend, "last_captured_epoch", None) or None,
+            )
+        else:
+            _info, rgba = self.backend.screenshot_rgba()
+            packet = self.visual_engine.crop_packet(
+                info.origin_x, info.origin_y, info.width, info.height,
+                rgba, crop,
+                rectangles=self._privacy_rectangles(info),
+                quality=int(payload.get("quality", 88)),
+            )
         result = {"ok": True, "metadata": packet.metadata(),
                   "image_base64": base64.b64encode(packet.data).decode("ascii")}
         if "point_x" in payload and "point_y" in payload and crop_point_to_screen:
@@ -3079,6 +3124,21 @@ class BridgeState:
         if tile_size < 80 or tile_size > 480:
             raise ValueError("tile size must be from 80 to 480")
         started = time.time()
+        # XDamage decides which tiles encode when the platform has
+        # it. Damage drains here, so this path owns that cycle.
+        damage_mechanism = ""
+        damaged_keys = None
+        changed_tiles_fn = getattr(self.backend, "changed_tiles", None)
+        if callable(changed_tiles_fn) and not force_full:
+            try:
+                damage_state = changed_tiles_fn(tile_size)
+                if damage_state.get("mechanism") == "XDamage regions":
+                    damage_mechanism = "XDamage regions"
+                    damaged_keys = {
+                        "%d:%d" % (int(item["x"]), int(item["y"]))
+                        for item in damage_state.get("changed", [])}
+            except Exception:
+                damaged_keys = None
         info, raw_rgba = self.backend.screenshot_rgba()
         rgba, redactions = self._redact_frame(info, raw_rgba)
         try:
@@ -3094,9 +3154,14 @@ class BridgeState:
                 right = min(info.width, left + tile_size)
                 bottom = min(info.height, top + tile_size)
                 total_tiles += 1
+                key = "%d:%d" % (left, top)
+                if damaged_keys is not None and key not in damaged_keys \
+                        and key in self.tile_hashes:
+                    # Undamaged tile, keep prior hash, encode nothing.
+                    new_hashes[key] = self.tile_hashes[key]
+                    continue
                 tile = image.crop((left, top, right, bottom))
                 digest = hashlib.sha256(tile.tobytes()).hexdigest()
-                key = "%d:%d" % (left, top)
                 new_hashes[key] = digest
                 if force_full or self.tile_hashes.get(key) != digest:
                     buffer = io.BytesIO()
@@ -3144,6 +3209,9 @@ class BridgeState:
             "full_bytes": len(full_buffer.getvalue()),
             "saved_bytes": max(0, len(full_buffer.getvalue()) - delta_bytes),
             "privacy_redactions": redactions,
+            "damage_mechanism": damage_mechanism or "tile signatures",
+            "capture_method": str(
+                getattr(self.backend, "capture_method", "")),
             "elapsed_ms": round((time.time() - started) * 1000, 2),
             "active_window": self.backend.active_window(),
         }

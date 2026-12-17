@@ -54,13 +54,25 @@ def encode_png_rgba(width: int, height: int, rgba: bytes) -> bytes:
     )
 
 
-def resize_rgba(width: int, height: int, rgba: bytes, max_width: int) -> Tuple[int, int, bytes]:
+def resize_rgba(width: int, height: int, rgba: bytes, max_width: int,
+                pixel_format: str = "RGBA") -> Tuple[int, int, bytes]:
     if max_width <= 0 or width <= max_width:
+        if pixel_format == "BGRA":
+            # Same size still needs channel order fixed for encoders.
+            from PIL import Image
+
+            return width, height, Image.frombytes(
+                "RGBA", (width, height), rgba, "raw", "BGRA").tobytes()
         return width, height, rgba
     try:
         from PIL import Image
 
-        image = Image.frombytes("RGBA", (width, height), rgba)
+        if pixel_format == "BGRA":
+            # Channel swap folds into the load, one pass total.
+            image = Image.frombytes("RGBA", (width, height), rgba,
+                                    "raw", "BGRA")
+        else:
+            image = Image.frombytes("RGBA", (width, height), rgba)
         new_height = max(1, round(height * max_width / width))
         image = image.resize((max_width, new_height), Image.Resampling.BILINEAR)
         return image.size[0], image.size[1], image.tobytes()
@@ -74,7 +86,13 @@ def resize_rgba(width: int, height: int, rgba: bytes, max_width: int) -> Tuple[i
                 source_x = min(width - 1, int(x * width / new_width))
                 source = (source_y * width + source_x) * 4
                 target = (y * new_width + x) * 4
-                out[target : target + 4] = rgba[source : source + 4]
+                if pixel_format == "BGRA":
+                    out[target] = rgba[source + 2]
+                    out[target + 1] = rgba[source + 1]
+                    out[target + 2] = rgba[source]
+                    out[target + 3] = rgba[source + 3]
+                else:
+                    out[target : target + 4] = rgba[source : source + 4]
         return new_width, new_height, bytes(out)
 
 
@@ -322,6 +340,9 @@ class FramePacket:
     redactions: int = 0
     encode_ms: float = 0.0
     crop: Optional[Dict[str, int]] = None
+    capture_method: str = ""
+    capture_ms: float = 0.0
+    damage_regions: Optional[List[Dict[str, int]]] = None
 
     def age_ms(self, now: Optional[float] = None) -> float:
         return round(((now if now is not None else time.monotonic()) - self.captured_monotonic) * 1000, 2)
@@ -346,6 +367,10 @@ class FramePacket:
             "privacy_redactions": self.redactions,
             "encode_ms": self.encode_ms,
             "crop": self.crop,
+            "capture_method": self.capture_method,
+            "capture_ms": self.capture_ms,
+            "damage_regions": (list(self.damage_regions)
+                               if self.damage_regions is not None else None),
         }
 
 
@@ -569,32 +594,64 @@ class VisualStreamEngine:
         quality: Optional[int] = None,
         prefer_hardware: bool = False,
         force: bool = False,
+        damage_regions: Optional[Sequence[Dict[str, int]]] = None,
+        capture_method: str = "",
+        capture_ms: float = 0.0,
+        captured_monotonic: Optional[float] = None,
+        captured_epoch: Optional[float] = None,
+        pixel_format: str = "RGBA",
     ) -> Optional[FramePacket]:
         """Encode one captured frame, or return None when deduplicated.
 
         The context stream stays low resolution. Precision comes from
-        crop packets, never from sending every full frame.
+        crop packets, never from sending every full frame. When the
+        platform supplies XDamage rectangles they are the change
+        truth: empty damage deduplicates without encode, and packet
+        regions are the exact rectangles instead of a signature grid.
+        Capture timestamps come from the capture itself so frame age
+        measures real sight age, not ingest time.
         """
         if len(rgba) != width * height * 4:
             raise ValueError("RGBA buffer has the wrong size")
-        captured_monotonic = time.monotonic()
-        captured_epoch = time.time()
+        if captured_monotonic is None:
+            captured_monotonic = time.monotonic()
+        if captured_epoch is None:
+            captured_epoch = time.time()
         redacted, redactions = redact_rgba(origin_x, origin_y, width, height, rgba, rectangles)
-        signature = frame_signature(width, height, redacted)
-        digest = hashlib.sha256(redacted).hexdigest()
-        regions = changed_regions(self.last_signature, signature) if self.last_signature else []
-        changed = digest != self.last_hash
+        if damage_regions is not None:
+            # Damage is change truth. Hashing and signature scanning
+            # every full frame was pure lag on the live path.
+            signature = self.last_signature
+            digest = self.last_hash
+            regions = [dict(rect) for rect in damage_regions]
+            changed = bool(regions) or force or self.last_packet is None
+        else:
+            signature = frame_signature(width, height, redacted)
+            digest = hashlib.sha256(redacted).hexdigest()
+            regions = changed_regions(self.last_signature, signature) if self.last_signature else []
+            changed = digest != self.last_hash
         with self.lock:
             self.frames_captured += 1
             quiet_long_enough = captured_monotonic - self.last_sent_at >= self.heartbeat_seconds
+            if damage_regions is not None and not damage_regions \
+                    and not force and not quiet_long_enough \
+                    and self.last_packet is not None:
+                self.frames_deduplicated += 1
+                self.bytes_saved += len(rgba)
+                return None
             if not changed and not force and not quiet_long_enough and self.last_packet is not None:
                 self.frames_deduplicated += 1
                 self.bytes_saved += len(self.last_packet.data)
                 return None
             profile = self.adaptive.profile
-            target_width = context_width or profile.width
+            # Context width is a ceiling. Adaptive control steps
+            # below it under lag, never above what the user set.
+            target_width = min(context_width, profile.width) \
+                if context_width else profile.width
             target_quality = quality or profile.quality
-            scaled_width, scaled_height, scaled = resize_rgba(width, height, redacted, target_width)
+            scaled_width, scaled_height, scaled = resize_rgba(
+                width, height, redacted, target_width,
+                pixel_format=pixel_format)
             encode_started = time.monotonic()
             data, image_format, encoder_name = self.encoder.encode(
                 scaled_width, scaled_height, scaled, target_quality, prefer_hardware=prefer_hardware
@@ -620,6 +677,10 @@ class VisualStreamEngine:
                 action_id=action_id,
                 redactions=redactions,
                 encode_ms=encode_ms,
+                capture_method=capture_method,
+                capture_ms=capture_ms,
+                damage_regions=([dict(rect) for rect in damage_regions]
+                                if damage_regions is not None else None),
             )
             self.last_hash = digest
             self.last_signature = signature
@@ -678,6 +739,65 @@ class VisualStreamEngine:
                 redactions=redactions,
                 encode_ms=encode_ms,
                 crop=dict(crop),
+            )
+            self.frames_sent += 1
+            self.bytes_sent += len(data)
+            self.buffer.put(packet)
+            return packet
+
+    def crop_packet_region(
+        self,
+        crop_rgba: bytes,
+        crop: Dict[str, int],
+        rectangles: Sequence[Dict[str, int]] = (),
+        quality: int = 88,
+        capture_method: str = "",
+        capture_ms: float = 0.0,
+        captured_monotonic: Optional[float] = None,
+        captured_epoch: Optional[float] = None,
+    ) -> FramePacket:
+        """Crop packet from a region captured directly at crop size.
+
+        Adaptive crop capture reads only the crop rectangle from the
+        platform, so precision sight never pays full frame cost.
+        Privacy rectangles are painted in crop coordinates before
+        encoding, same as full frame redaction.
+        """
+        if len(crop_rgba) != crop["width"] * crop["height"] * 4:
+            raise ValueError("crop RGBA buffer has the wrong size")
+        redacted, redactions = redact_rgba(
+            crop["left"], crop["top"], crop["width"], crop["height"],
+            crop_rgba, rectangles)
+        encode_started = time.monotonic()
+        data, image_format, encoder_name = self.encoder.encode(
+            crop["width"], crop["height"], redacted, quality,
+            prefer_hardware=False)
+        encode_ms = round((time.monotonic() - encode_started) * 1000, 2)
+        with self.lock:
+            self.sequence += 1
+            packet = FramePacket(
+                sequence=self.sequence,
+                captured_monotonic=(captured_monotonic
+                                    if captured_monotonic is not None
+                                    else time.monotonic()),
+                captured_epoch=(captured_epoch if captured_epoch is not None
+                                else time.time()),
+                width=crop["width"],
+                height=crop["height"],
+                source_width=crop["width"],
+                source_height=crop["height"],
+                image_format=image_format,
+                encoder=encoder_name,
+                data=data,
+                sha256=hashlib.sha256(data).hexdigest(),
+                changed=True,
+                regions=[],
+                phase="crop",
+                redactions=redactions,
+                encode_ms=encode_ms,
+                crop=dict(crop),
+                capture_method=capture_method,
+                capture_ms=capture_ms,
             )
             self.frames_sent += 1
             self.bytes_sent += len(data)

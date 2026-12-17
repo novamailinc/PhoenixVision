@@ -1,0 +1,569 @@
+{
+  "display": ":98",
+  "honest_limits": [
+    "No sound device on this Linux box. Microphone and speaker proof needs audio hardware. Pipeline numbers only.",
+    "No Photoshop, browser or file manager installed on this Linux box. Image editor scenario ran in a real Tk canvas application, LibreOffice checked separately when present."
+  ],
+  "capture_path": "MIT SHM XShmGetImage with XDamage regions",
+  "loading_packet": {
+    "sequence": 1,
+    "captured_at_epoch": 1797492369.0737007,
+    "age_ms": 195.29,
+    "width": 960,
+    "height": 540,
+    "source_width": 1920,
+    "source_height": 1080,
+    "format": "jpeg",
+    "encoder": "software",
+    "bytes": 10120,
+    "sha256": "d82c614be3479397b5629c8d2607fe65ae14de84f6b4855935bcc0523c884195",
+    "changed": true,
+    "changed_regions": [
+      {
+        "x": 0,
+        "y": 0,
+        "width": 8,
+        "height": 8
+      }
+    ],
+    "phase": "live",
+    "action_id": "",
+    "privacy_redactions": 0,
+    "encode_ms": 10.51,
+    "crop": null,
+    "capture_method": "MIT SHM XShmGetImage",
+    "capture_ms": 26.235,
+    "damage_regions": [
+      {
+        "x": 0,
+        "y": 0,
+        "width": 8,
+        "height": 8
+      }
+    ]
+  },
+  "image_open_damage": {
+    "changed": [
+      {
+        "x": 0,
+        "y": 0,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 160,
+        "y": 0,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 320,
+        "y": 0,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 480,
+        "y": 0,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 640,
+        "y": 0,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 800,
+        "y": 0,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 960,
+        "y": 0,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 1120,
+        "y": 0,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 0,
+        "y": 160,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 160,
+        "y": 160,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 320,
+        "y": 160,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 480,
+        "y": 160,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 640,
+        "y": 160,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 800,
+        "y": 160,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 960,
+        "y": 160,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 1120,
+        "y": 160,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 0,
+        "y": 320,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 160,
+        "y": 320,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 320,
+        "y": 320,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 480,
+        "y": 320,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 640,
+        "y": 320,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 800,
+        "y": 320,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 960,
+        "y": 320,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 1120,
+        "y": 320,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 0,
+        "y": 480,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 160,
+        "y": 480,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 320,
+        "y": 480,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 480,
+        "y": 480,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 640,
+        "y": 480,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 800,
+        "y": 480,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 960,
+        "y": 480,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 1120,
+        "y": 480,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 0,
+        "y": 640,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 160,
+        "y": 640,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 320,
+        "y": 640,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 480,
+        "y": 640,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 640,
+        "y": 640,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 800,
+        "y": 640,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 960,
+        "y": 640,
+        "width": 160,
+        "height": 160
+      },
+      {
+        "x": 1120,
+        "y": 640,
+        "width": 160,
+        "height": 160
+      }
+    ],
+    "count": 40,
+    "damage_regions": [
+      {
+        "x": 100,
+        "y": 80,
+        "width": 1100,
+        "height": 55
+      },
+      {
+        "x": 100,
+        "y": 135,
+        "width": 229,
+        "height": 80
+      },
+      {
+        "x": 971,
+        "y": 135,
+        "width": 229,
+        "height": 80
+      },
+      {
+        "x": 100,
+        "y": 215,
+        "width": 229,
+        "height": 241
+      },
+      {
+        "x": 449,
+        "y": 215,
+        "width": 400,
+        "height": 241
+      },
+      {
+        "x": 971,
+        "y": 215,
+        "width": 229,
+        "height": 241
+      },
+      {
+        "x": 100,
+        "y": 456,
+        "width": 229,
+        "height": 1
+      },
+      {
+        "x": 971,
+        "y": 456,
+        "width": 229,
+        "height": 1
+      },
+      {
+        "x": 100,
+        "y": 457,
+        "width": 1100,
+        "height": 6
+      },
+      {
+        "x": 100,
+        "y": 463,
+        "width": 187,
+        "height": 74
+      },
+      {
+        "x": 1013,
+        "y": 463,
+        "width": 187,
+        "height": 74
+      },
+      {
+        "x": 100,
+        "y": 537,
+        "width": 1100,
+        "height": 6
+      },
+      {
+        "x": 100,
+        "y": 543,
+        "width": 388,
+        "height": 88
+      },
+      {
+        "x": 812,
+        "y": 543,
+        "width": 388,
+        "height": 88
+      },
+      {
+        "x": 100,
+        "y": 631,
+        "width": 1100,
+        "height": 6
+      },
+      {
+        "x": 100,
+        "y": 637,
+        "width": 227,
+        "height": 26
+      },
+      {
+        "x": 973,
+        "y": 637,
+        "width": 227,
+        "height": 26
+      },
+      {
+        "x": 100,
+        "y": 663,
+        "width": 1100,
+        "height": 117
+      }
+    ],
+    "damage_extension": true,
+    "mechanism": "XDamage regions",
+    "elapsed_ms": 1.49
+  },
+  "select_damage_rects": [
+    {
+      "x": 560,
+      "y": 90,
+      "width": 179,
+      "height": 35
+    },
+    {
+      "x": 582,
+      "y": 248,
+      "width": 134,
+      "height": 194
+    }
+  ],
+  "remove_bg_damage_rects": [
+    {
+      "x": 552,
+      "y": 90,
+      "width": 195,
+      "height": 35
+    },
+    {
+      "x": 330,
+      "y": 136,
+      "width": 639,
+      "height": 319
+    }
+  ],
+  "dialog_windows": [
+    "Phoenix Real World Proof",
+    "Save transparent image"
+  ],
+  "dialog_saved": true,
+  "status_after_dialog": "Saved transparent image",
+  "layout_change_damage": [
+    {
+      "x": 100,
+      "y": 80,
+      "width": 1100,
+      "height": 80
+    },
+    {
+      "x": 100,
+      "y": 160,
+      "width": 1320,
+      "height": 620
+    },
+    {
+      "x": 320,
+      "y": 780,
+      "width": 1100,
+      "height": 80
+    }
+  ],
+  "after_layout_capture_ms": 5.947,
+  "keyboard": {
+    "chars": 1000,
+    "inject_chars_per_second": 18713,
+    "end_to_end_chars_per_second": 5371,
+    "exact": true
+  },
+  "file_selected": "photo.png",
+  "terminal_entry": "echo phoenix live stream",
+  "mouse": {
+    "attempts": 120,
+    "received": 120,
+    "verified_clicks_per_minute": 2510.2,
+    "mean_click_ms": 23.9
+  },
+  "live_stream": {
+    "frames": 90,
+    "packets_sent": 90,
+    "seconds": 7.919,
+    "frames_per_second": 11.4,
+    "capture_ms_mean": 7.746,
+    "capture_ms_max": 59.566,
+    "frame_age_ms_mean": 78.01,
+    "frame_age_ms_max": 182.33,
+    "quiet_deduplicated_of_20": 20,
+    "bytes_sent": 626348,
+    "bytes_saved": 911757652
+  },
+  "crop_480x320_ms_mean": 0.426,
+  "long_loop": {
+    "frames": 1500,
+    "rss_mb_before": 89.3,
+    "rss_mb_after": 89.3,
+    "native_state": {
+      "shm": true,
+      "shm_version": "1.2",
+      "shm_reason": "",
+      "damage": true,
+      "damage_version": "1.1",
+      "damage_reason": "",
+      "cached_segments": 2
+    },
+    "capture_sequence": 1672
+  },
+  "audio_pipeline": {
+    "chunks": 5000,
+    "chunks_per_second": 2938,
+    "state": {
+      "mode": "guide",
+      "muted": false,
+      "awake": true,
+      "require_wake": false,
+      "speaking_output": false,
+      "features_emitted": 5000,
+      "feature_sequence": 5000,
+      "partials_seen": 0,
+      "finals_seen": 0,
+      "barge_ins": 0,
+      "vad": {
+        "speaking": false,
+        "speech_frames": 0,
+        "silence_frames": 5000,
+        "utterances": 0,
+        "noise_floor": 0.0
+      },
+      "planner": {
+        "mode": "guide",
+        "current_plan": null,
+        "plans_formed": 0,
+        "cancellations": 0,
+        "early_ready_events": 0,
+        "history": []
+      },
+      "transport": {
+        "transport": "transcript_stream",
+        "audio_token_format": null,
+        "capabilities": {},
+        "model": "host agent, Muse. Phoenix Vision is not an AI model.",
+        "acoustic_features_are_speech_tokens": false
+      },
+      "buffer": {
+        "depth": 250,
+        "max_chunks": 250,
+        "received": 5000,
+        "dropped_silence": 4750,
+        "dropped_speech": 0,
+        "oldest_sequence": 4750,
+        "newest_sequence": 4999
+      },
+      "echo_cancellation": {
+        "method": "adaptive NLMS with playback reference",
+        "taps": 256,
+        "reference_samples": 0,
+        "processed_samples": 0,
+        "sample_rate": 16000,
+        "channels": 1,
+        "limit": "needs playback reference on the same clock"
+      }
+    }
+  },
+  "production": {
+    "wrong_token_refused": true,
+    "good_token_accepted": true,
+    "restart_disarmed": true,
+    "corrupt_state_recovers_disarmed": true,
+    "install_uninstall_temp_home": true
+  },
+  "libreoffice": {
+    "launch_window_seconds": 60.2,
+    "window_seen": false,
+    "note": "soffice writer opened no window within 60 seconds on this throttled Linux box, terminated, exit 255. Real LibreOffice interaction unproven here."
+  }
+}
