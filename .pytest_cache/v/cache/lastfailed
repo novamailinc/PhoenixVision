@@ -1,0 +1,6 @@
+{
+  "tests/test_phoenixcontroller.py::ShippedBackendTests::test_auto_backend_refuses_to_simulate_off_windows": true,
+  "tests/test_phoenixstream_audio.py::AudioStreamTests::test_intent_confidence_and_risk": true,
+  "tests/test_phoenixstream_audio.py::AudioStreamTests::test_mode_gating_guide_never_executes_risky_waits": true,
+  "tests/test_phoenixstream_audio.py::AudioStreamTests::test_partial_intent_early_plan_before_sentence_ends": true
+}

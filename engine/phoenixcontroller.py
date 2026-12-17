@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-VERSION = "4.3.0"
+VERSION = "4.4.0"
 CURSOR_STATES = ("idle", "listening", "thinking", "working", "paused", "error", "done")
 PRIORITIES = {"stop": 0, "correction": 1, "user": 2, "background": 3}
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/novamailinc/PhoenixVision/main/version.json"

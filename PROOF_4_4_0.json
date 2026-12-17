@@ -1,0 +1,183 @@
+{
+ "name": "Phoenix Vision 4.4.0 agent and native X11 proof",
+ "version": "4.4.0",
+ "environment": "Linux virtual machine, Xvfb X11 display 1920x1080, no sound device, no XFCE session installed",
+ "x11": {
+  "session": {
+   "session_type": "x11",
+   "wayland": false,
+   "x11_display": ":99",
+   "desktop": "",
+   "xfce": false,
+   "xdg_session_id": ""
+  },
+  "auto_backend": "X11Backend",
+  "platform": {
+   "backend": "x11_native",
+   "session": {
+    "session_type": "x11",
+    "wayland": false,
+    "x11_display": ":99",
+    "desktop": "",
+    "xfce": false,
+    "xdg_session_id": ""
+   },
+   "display": ":99",
+   "extensions": {
+    "xtest": true,
+    "mit_shm": true,
+    "damage": true,
+    "randr": true,
+    "xinput": true
+   },
+   "reconnects": 0,
+   "capture_path": "Xlib get_image with tile change detection",
+   "input_path": "XTest fake_input",
+   "clipboard_path": "X CLIPBOARD selection owner"
+  },
+  "xtest_clicks": {
+   "attempted": 337,
+   "landed": 337,
+   "verified_per_minute": 1347.7,
+   "hit_rate_pct": 100.0,
+   "latency_ms_mean": 44.5
+  },
+  "xtest_keyboard": {
+   "chars": 53,
+   "chars_per_second": 1515.5,
+   "key_events": 58,
+   "received_exact": true,
+   "received": "Native XTest keyboard exact 0123456789 Phoenix Vision"
+  },
+  "clipboard": {
+   "set_ms_mean": 3.061,
+   "get_exact": true
+  },
+  "paste_ms": 0.19,
+  "paste_verified_by_copy_back": true,
+  "crop_320x180_ms_mean": 6.63,
+  "crop_640x360_ms_mean": 12.21,
+  "changed_tiles_first_count": 84,
+  "changed_tiles_after_click_count": 0,
+  "windows": [
+   {
+    "id": 2097171,
+    "title": "PhoenixTarget",
+    "x": 100,
+    "y": 60,
+    "width": 1600,
+    "height": 900
+   },
+   {
+    "id": 4194323,
+    "title": "PhoenixTarget",
+    "x": 100,
+    "y": 60,
+    "width": 1600,
+    "height": 900
+   }
+  ],
+  "active": {
+   "id": 0,
+   "title": ""
+  },
+  "focus": {
+   "ok": true,
+   "focused": {
+    "id": 2097171,
+    "title": "PhoenixTarget",
+    "x": 100,
+    "y": 60,
+    "width": 1600,
+    "height": 900
+   }
+  },
+  "wheel_events": 5,
+  "drag_motion_events": 11,
+  "reconnects": 1,
+  "cursor_after_recovery": [
+   1585,
+   342
+  ],
+  "wayland": "refused plainly"
+ },
+ "agent": {
+  "backend": "X11Backend",
+  "capabilities": {
+   "actions": [
+    "move",
+    "click",
+    "double_click",
+    "drag",
+    "scroll",
+    "type_text",
+    "press_key",
+    "hotkey",
+    "clipboard_set",
+    "clipboard_get",
+    "paste",
+    "wait",
+    "screenshot",
+    "crop",
+    "focus_window"
+   ],
+   "observations": [
+    "screen",
+    "audio",
+    "transcript"
+   ],
+   "intelligence": "external agent owns reasoning and planning",
+   "local_keyword_intelligence": false,
+   "stop_safety_commands_only": true
+  },
+  "heartbeat": "heartbeat_ack",
+  "agent_clicks": {
+   "submitted": 30,
+   "landed": 30,
+   "roundtrip_ms_mean": 90.04
+  },
+  "keyboard": {
+   "chars_per_second": 1483.2,
+   "key_events_per_minute": 90674,
+   "received_exact": true
+  },
+  "paste_ms": 85.66,
+  "paste_verified_copy_back": true,
+  "generation_after_supersede": 1,
+  "stale_refused": "stale_generation",
+  "bad_action": "bad_action",
+  "outbound_last_types": [
+   "verification_result",
+   "action_ack",
+   "verification_result"
+  ],
+  "session": {
+   "schema": "phoenix.agent/1",
+   "session_id": "pv_36fb292792ac7004",
+   "agent_name": "Muse",
+   "authenticated": true,
+   "closed": false,
+   "generation": 1,
+   "current_task": "proof",
+   "out_sequence": 82,
+   "in_sequence": 43,
+   "outbound_depth": 18,
+   "outbound_capacity": 256,
+   "dropped_observations": 0,
+   "actions_executed": 38,
+   "actions_failed": 2,
+   "interrupts": 1,
+   "reconnects": 0,
+   "heartbeat_alive": true,
+   "intelligence": "external agent",
+   "local_keyword_intelligence": false
+  }
+ },
+ "limits": [
+  "No sound device on this machine, microphone hardware unproven",
+  "No XFCE session installed, EWMH activation unproven against live xfwm4",
+  "Capture path is Xlib get_image with tile signatures, MIT-SHM and DAMAGE probed present only",
+  "Wayland refused plainly, separate backend not built",
+  "Executor speed excludes model reasoning time"
+ ]
+}

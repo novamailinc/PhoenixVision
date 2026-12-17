@@ -516,75 +516,36 @@ class PhoenixRuntime:
         return {"ok": True, "reason": reason, "settings": result["settings"]}
 
     def parse_voice_intent(self, text: str, partial: bool = False) -> Dict[str, Any]:
+        """Observation only. Muse owns intelligence, reasoning, planning
+        and decision. No keyword matching decides what words mean here.
+        The single local reflex is an instant stop safety command."""
         cleaned = " ".join(text.strip().split())
-        lowered = cleaned.lower()
-        for wake in ("hey phoenix", "ok phoenix", "phoenix"):
-            if lowered.startswith(wake):
-                cleaned = cleaned[len(wake) :].strip(" ,")
-                lowered = cleaned.lower()
-                break
-        intent = "unknown"
-        target = ""
-        prepared: Optional[Dict[str, Any]] = None
-        if lowered.startswith(("click ", "tap ", "press ")):
-            intent = "click"
-            target = cleaned.split(" ", 1)[1] if " " in cleaned else ""
-            prepared = {"type": "click_element", "name": target}
-        elif lowered.startswith(("type ", "write ", "enter ")):
-            intent = "type"
-            target = cleaned.split(" ", 1)[1] if " " in cleaned else ""
-            prepared = {"type": "type", "text": target}
-        elif lowered.startswith(("open ", "launch ", "start ")):
-            intent = "open"
-            target = cleaned.split(" ", 1)[1] if " " in cleaned else ""
-            prepared = {"type": "launch_app", "target": target}
-        elif "scroll down" in lowered:
-            intent = "scroll"
-            target = "down"
-            prepared = {"type": "scroll", "x": 640, "y": 360, "delta_y": -600}
-        elif "scroll up" in lowered:
-            intent = "scroll"
-            target = "up"
-            prepared = {"type": "scroll", "x": 640, "y": 360, "delta_y": 600}
-        elif lowered in ("stop", "pause", "cancel"):
-            intent = "stop"
-            prepared = {"type": "stop"}
-        risk = classify_goal(cleaned)
+        lowered = cleaned.lower().strip(".!")
+        stop = lowered in ("stop", "pause", "cancel", "emergency stop",
+                           "stop phoenix", "phoenix stop")
         return {
             "text": cleaned,
-            "intent": intent,
-            "target": target,
+            "intent": "stop_safety" if stop else "observation_for_agent",
+            "target": "",
             "partial": partial,
-            "ready": bool(prepared and not partial and risk["risk"] != "high"),
-            "prepared_action": prepared,
-            "risk": risk,
+            "ready": False,
+            "prepared_action": {"type": "stop"} if stop and not partial else None,
+            "risk": classify_goal(cleaned),
+            "note": "Muse decides, no local keyword intelligence",
         }
 
     def plan_goal(self, goal: str) -> Dict[str, Any]:
+        """Context for Muse. Planning belongs to Muse through the agent
+        protocol. This returns observations and no invented steps."""
         context = self.context_pack(goal)
         intent = self.parse_voice_intent(goal)
         steps: List[Dict[str, Any]] = []
         if intent["prepared_action"]:
-            steps.append(
-                {
-                    "action": intent["prepared_action"],
-                    "verify": "screen changes or target state changes",
-                    "retry": 1,
-                }
-            )
-        elif context.get("elements"):
-            top = context["elements"][0]
-            steps.append(
-                {
-                    "action": {
-                        "type": "click_element",
-                        "name": top.get("name", ""),
-                        "control_type": top.get("control_type", ""),
-                    },
-                    "verify": "screen changes after click",
-                    "retry": 1,
-                }
-            )
+            steps.append({
+                "action": intent["prepared_action"],
+                "verify": "stopped",
+                "retry": 0,
+            })
         return {
             "ok": True,
             "goal": goal,
@@ -596,6 +557,7 @@ class PhoenixRuntime:
             },
             "steps": steps,
             "risk": classify_goal(goal),
+            "note": "awaiting agent actions through phoenix.agent/1",
         }
 
     def execute_plan(self, goal: str) -> Dict[str, Any]:

@@ -39,6 +39,7 @@ try:
     from phoenixaudio import MicrophoneCapture, StreamedAudioEngine, acoustic_features_pcm16
     from phoenixconcurrent import ConcurrentController, ConcurrentRuntime
     from phoenixcontroller import PersistentController, check_for_update, relay_health
+    from phoenixagent import AgentSession, ProtocolError as AgentProtocolError
 except Exception:  # pragma: no cover
     VisualStreamEngine = None  # type: ignore
     StreamedAudioEngine = None  # type: ignore
@@ -51,9 +52,11 @@ except Exception:  # pragma: no cover
     relay_health = None  # type: ignore
     plan_crop = None  # type: ignore
     crop_point_to_screen = None  # type: ignore
+    AgentSession = None  # type: ignore
+    AgentProtocolError = Exception  # type: ignore
 
 
-VERSION = "4.3.0"
+VERSION = "4.4.0"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -1369,7 +1372,8 @@ class PyAutoGuiBackend(WindowsBackend):
         # X11 ZPixmap on this visual is BGRA byte order. Pillow swaps
         # channels at C speed, a Python stride swap took seconds a frame.
         from PIL import Image
-        return Image.frombytes("RGBA", (width, height), raw.data, "raw", "BGRA").tobytes()
+        data = raw.data.encode("latin1") if isinstance(raw.data, str) else raw.data
+        return Image.frombytes("RGBA", (width, height), data, "raw", "BGRA").tobytes()
 
     def screenshot_rgba(self) -> Tuple[ScreenInfo, bytes]:
         info = self.screen_info()
@@ -1476,17 +1480,113 @@ class PyAutoGuiBackend(WindowsBackend):
             return super().draw_overlay(shapes, seconds)
         raise NotImplementedError("overlay drawing is a Windows helper on this build")
 
+    def _x11_clipboard_owner(self, text: str) -> None:
+        # Phoenix own clipboard tool on Linux. Own the CLIPBOARD
+        # selection directly over X11 and serve paste requests from a
+        # background thread. No external clipboard tool, no user help.
+        from Xlib import display as xdisplay, X as xconst, protocol as xproto
+        conn = xdisplay.Display()
+        root = conn.screen().root
+        win = root.create_window(0, 0, 1, 1, 0, xconst.CopyFromParent)
+        clipboard = conn.intern_atom("CLIPBOARD")
+        utf8 = conn.intern_atom("UTF8_STRING")
+        targets = conn.intern_atom("TARGETS")
+        data = text.encode("utf-8")
+        win.set_selection_owner(clipboard, xconst.CurrentTime)
+        conn.sync()
+        self._clipboard_text = text
+        if getattr(self, "_clipboard_thread", None) is not None:
+            old = getattr(self, "_clipboard_conn", None)
+            if old is not None:
+                try:
+                    old.close()
+                except Exception:
+                    pass
+        self._clipboard_conn = conn
+
+        def serve() -> None:
+            while True:
+                try:
+                    event = conn.next_event()
+                except Exception:
+                    return
+                if event.type == xconst.SelectionClear:
+                    return
+                if event.type != xconst.SelectionRequest:
+                    continue
+                if event.target == targets:
+                    event.requestor.change_property(
+                        event.property, xconst.ATOM, 32, [targets, utf8, 31])
+                elif event.target in (utf8, 31):
+                    event.requestor.change_property(
+                        event.property, event.target, 8, data)
+                else:
+                    continue
+                notify = xproto.event.SelectionNotify(
+                    time=event.time, requestor=event.requestor,
+                    selection=event.selection, target=event.target,
+                    property=event.property)
+                event.requestor.send_event(notify)
+                conn.sync()
+
+        thread = threading.Thread(target=serve, daemon=True,
+                                  name="phoenix-clipboard")
+        self._clipboard_thread = thread
+        thread.start()
+
     def clipboard_get(self) -> str:
         if self._is_windows:
             return super().clipboard_get()
-        import pyperclip
-        return str(pyperclip.paste())
+        # Real X11 selection read, whoever owns the clipboard now.
+        try:
+            from Xlib import display as xdisplay, X as xconst
+            conn = xdisplay.Display()
+            root = conn.screen().root
+            win = root.create_window(0, 0, 1, 1, 0, xconst.CopyFromParent)
+            clipboard = conn.intern_atom("CLIPBOARD")
+            utf8 = conn.intern_atom("UTF8_STRING")
+            prop = conn.intern_atom("PHOENIX_CLIPBOARD")
+            win.convert_selection(clipboard, utf8, prop, xconst.CurrentTime)
+            conn.sync()
+            deadline = time.time() + 2
+            while time.time() < deadline:
+                if not conn.pending_events():
+                    time.sleep(0.01)
+                    continue
+                event = conn.next_event()
+                if event.type == xconst.SelectionNotify:
+                    if event.property == xconst.NONE:
+                        break
+                    value = win.get_full_property(prop, utf8)
+                    conn.close()
+                    if value is not None:
+                        raw = value.value
+                        if isinstance(raw, str):
+                            return raw
+                        return bytes(raw).decode("utf-8", "replace")
+                    break
+            conn.close()
+        except Exception:
+            pass
+        held = getattr(self, "_clipboard_text", None)
+        if held is not None:
+            return held
+        try:
+            import pyperclip
+            return str(pyperclip.paste())
+        except Exception as exc:
+            raise RuntimeError(
+                "clipboard read unavailable on this Linux desktop: " + str(exc))
 
     def clipboard_set(self, text: str) -> None:
         if self._is_windows:
             return super().clipboard_set(text)
-        import pyperclip
-        pyperclip.copy(text)
+        try:
+            self._x11_clipboard_owner(text)
+        except Exception:
+            import pyperclip
+            pyperclip.copy(text)
+            self._clipboard_text = text
 
     def launch_app(self, target: str) -> Dict[str, Any]:
         if self._is_windows:
@@ -1599,7 +1699,15 @@ class PyAutoGuiBackend(WindowsBackend):
             self.pyautogui.hscroll(delta_x, x=x, y=y)
 
     def type_text(self, text: str) -> None:
-        interval = 0.035 / max(0.2, self.typing_speed) / self.speed_factor()
+        # Phoenix own keyboard tool. Fastest sends key events back to
+        # back with no artificial interval. Slower speeds keep a human
+        # pace for apps that drop keys under burst input.
+        if self.action_speed == "fastest":
+            interval = 0.0
+        elif self.action_speed == "fast":
+            interval = 0.002 / max(0.2, self.typing_speed)
+        else:
+            interval = 0.035 / max(0.2, self.typing_speed) / self.speed_factor()
         self.pyautogui.write(text, interval=interval)
 
     def press_key(self, keys: str) -> None:
@@ -1681,6 +1789,7 @@ class BridgeState:
     microphone_capture: Any = None
     concurrent_controller: Any = None
     published_controller: Any = None
+    agent_session: Any = None
     browser_profile_dir: Optional[Path] = None
     lock: threading.RLock = field(default_factory=threading.RLock)
 
@@ -3634,6 +3743,69 @@ class BridgeState:
                 },
             }
 
+    def agent(self) -> Any:
+        """Formal external agent session. Muse owns intelligence and
+        submits actions. Phoenix executes with its own native mouse,
+        keyboard and clipboard tools and verifies actual results."""
+        if AgentSession is None:
+            raise RuntimeError("agent protocol module unavailable")
+        if self.agent_session is None:
+            def executor(action: Dict[str, Any]) -> Dict[str, Any]:
+                kind = action["type"]
+                if kind == "type_text":
+                    return self.perform({"type": "type", "text": action["text"]})
+                if kind in ("press_key", "hotkey"):
+                    keys = [k.strip() for k in str(action["keys"]).replace("+", " ").split() if k.strip()]
+                    return self.perform({"type": "key", "keys": keys})
+                if kind == "double_click":
+                    return self.perform({"type": "click", "x": action["x"],
+                                         "y": action["y"], "count": 2,
+                                         "button": action.get("button", "left")})
+                if kind == "paste":
+                    if action.get("text") is not None:
+                        self.perform({"type": "clipboard_set", "text": str(action["text"])})
+                    return self.perform({"type": "key", "keys": ["ctrl", "v"]})
+                if kind in ("screenshot", "crop"):
+                    w = int(action.get("width", 640)); h = int(action.get("height", 360))
+                    x = int(action.get("x", 0)); y = int(action.get("y", 0))
+                    info, rgba = self.backend.screenshot_region_rgba(x, y, w, h)
+                    return {"ok": True, "crop": {"x": info.origin_x, "y": info.origin_y,
+                            "width": info.width, "height": info.height},
+                            "bytes": len(rgba),
+                            "sha256": hashlib.sha256(rgba).hexdigest()}
+                payload = dict(action)
+                return self.perform(payload)
+
+            def verifier(action: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
+                cursor = self.backend.cursor()
+                expected = None
+                if action["type"] in ("move", "click", "double_click", "scroll"):
+                    expected = (int(action["x"]), int(action["y"]))
+                elif action["type"] == "drag":
+                    expected = (int(action["end_x"]), int(action["end_y"]))
+                if expected is not None:
+                    ok = abs(cursor[0] - expected[0]) <= 2 and abs(cursor[1] - expected[1]) <= 2
+                    return {"verified": ok, "cursor": {"x": cursor[0], "y": cursor[1]},
+                            "expected": {"x": expected[0], "y": expected[1]}}
+                if action["type"] == "clipboard_set":
+                    held = self.backend.clipboard_get()
+                    return {"verified": held == action["text"], "chars": len(held)}
+                return {"verified": bool(result.get("ok", True)),
+                        "cursor": {"x": cursor[0], "y": cursor[1]}}
+
+            self.agent_session = AgentSession(
+                executor=executor, verifier=verifier, auth_token=self.token)
+        return self.agent_session
+
+    def agent_message(self, message: Dict[str, Any]) -> Dict[str, Any]:
+        session = self.agent()
+        try:
+            replies = session.handle_message(message)
+        except AgentProtocolError as exc:
+            return {"ok": False, "error": {"code": exc.code, "message": exc.message},
+                    "session": session.state()}
+        return {"ok": True, "messages": replies, "session": session.state()}
+
     def perform_batch(self, actions: Any) -> Dict[str, Any]:
         if not isinstance(actions, list) or not actions:
             raise ValueError("batch needs a nonempty actions list")
@@ -3866,6 +4038,13 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                             self.wfile.flush()
                         except (BrokenPipeError, ConnectionResetError):
                             break
+                elif parsed.path == "/agent/state":
+                    self._send_json(200, {"ok": True, "session": state.agent().state()})
+                elif parsed.path == "/agent/outbound":
+                    session = state.agent()
+                    self._send_json(200, {"ok": True,
+                                          "messages": session.drain_outbound(),
+                                          "session": session.state()})
                 elif parsed.path == "/microphone_state":
                     self._send_json(200, state.microphone_state())
                 elif parsed.path == "/visual_state":
@@ -4039,6 +4218,21 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                     result = state.published_update_check(payload)
                 elif parsed.path == "/controller/relay_health":
                     result = state.published_relay_health(payload)
+                elif parsed.path == "/agent/message":
+                    result = state.agent_message(payload)
+                elif parsed.path == "/agent/observation":
+                    session = state.agent()
+                    kind = str(payload.get("kind", "screen"))
+                    if kind == "audio":
+                        msg = session.publish_audio(payload.get("observation", {}))
+                    elif kind == "transcript":
+                        msg = session.publish_transcript(
+                            str(payload.get("text", "")),
+                            bool(payload.get("partial", True)),
+                            str(payload.get("stable_text", "")))
+                    else:
+                        msg = session.publish_screen(payload.get("observation", {}))
+                    result = {"ok": True, "message": msg, "session": session.state()}
                 elif parsed.path == "/clear_overlay":
                     state.backend.clear_overlay()
                     result = {"ok": True, "cleared": True}
@@ -4080,22 +4274,41 @@ def choose_backend(name: str) -> Backend:
         return WindowsBackend()
     if name == "pyautogui":
         return PyAutoGuiBackend()
+    if name == "x11":
+        from phoenixx11 import X11Backend
+        return X11Backend()  # type: ignore[return-value]
+    if name == "wayland":
+        raise RuntimeError(
+            "Wayland backend is a separate path and is not built yet. "
+            "X11 tools do not control a Wayland desktop. "
+            "Nothing was simulated.")
     if name != "auto":
         raise ValueError(
-            "unknown backend " + repr(name) + ". Use auto, windows, or pyautogui. "
-            "No mock or demo backend exists in Phoenix Vision."
+            "unknown backend " + repr(name) + ". Use auto, windows, x11, "
+            "or pyautogui. No mock or demo backend exists in Phoenix Vision."
         )
     if os.name != "nt":
-        # Linux: the real PyAutoGUI X11 backend. It needs a live display.
-        # Without one it fails with the exact reason, nothing simulated.
-        try:
-            return PyAutoGuiBackend()
-        except Exception as linux_error:
+        # Linux: native X11 first, PyAutoGUI X11 second. Wayland is
+        # detected and refused plainly, never driven through X11 claims.
+        from phoenixx11 import X11Backend, WaylandRefusal, detect_session
+        if detect_session()["wayland"]:
             raise RuntimeError(
-                "Real Linux desktop backend could not start. PyAutoGui: "
-                + str(linux_error)
-                + ". A live X11 display is required. Nothing was simulated."
-            ) from linux_error
+                "Wayland session detected. X11 native input does not "
+                "control a Wayland desktop. A separate Wayland backend "
+                "is required. Nothing was simulated.")
+        try:
+            return X11Backend()  # type: ignore[return-value]
+        except WaylandRefusal:
+            raise
+        except Exception as x11_error:
+            try:
+                return PyAutoGuiBackend()
+            except Exception as linux_error:
+                raise RuntimeError(
+                    "Real Linux desktop backend could not start. X11 native: "
+                    + str(x11_error) + ". PyAutoGui: " + str(linux_error)
+                    + ". A live X11 display is required. Nothing was simulated."
+                ) from linux_error
     try:
         return PyAutoGuiBackend()
     except Exception as pyautogui_error:

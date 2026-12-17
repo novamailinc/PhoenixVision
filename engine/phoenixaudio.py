@@ -11,10 +11,10 @@ reasons, and decides. Handcrafted energy, pitch, and crossing values in this
 module are acoustic features for voice activity and timing only. They are
 not learned speech tokens and are never named as tokens.
 
-Safe gating by mode: dry run and guide never execute, background and
-drive execute only reversible early steps, full takeover executes the
-voice command as given after Zenas arms it, and stop or cancel phrases
-always win in every mode.
+No keyword intelligence lives here. Transcripts are observations for
+Muse, who owns reasoning, planning and decision. The only words matched
+locally are instant stop safety commands and wake gating. Those are
+reflexes, never understanding.
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ from typing import Any, Dict, List, Optional, Sequence
 STOP_PHRASES = ("stop phoenix", "phoenix stop", "pause phoenix", "cancel phoenix", "stop", "cancel", "pause")
 DIRECTION_CHANGE = ("no wait", "wait no", "instead", "actually no", "scratch that", "forget that", "change of plan", "do not", "dont", "don't")
 WAKE_PHRASES = ("phoenix", "hey phoenix", "ok phoenix", "okay phoenix")
-REVERSIBLE_VERBS = ("open", "go", "find", "search", "show", "scroll", "look", "check", "read", "switch", "focus", "bring")
-RISKY_VERBS = ("delete", "send", "pay", "buy", "submit", "erase", "remove", "install", "uninstall", "format", "transfer", "post", "publish")
+# Removed: keyword verb lists that pretended to understand speech.
+# Muse decides what words mean. Local matching is stop safety only.
 
 
 def acoustic_features_pcm16(data: bytes, sample_rate: int = 16000, frame_ms: int = 20, start_sequence: int = 0) -> List[Dict[str, Any]]:
@@ -195,11 +195,6 @@ class Intent:
 class IncrementalIntent:
     """Intent from partial speech, revised as words arrive."""
 
-    TARGET_WORDS = (
-        "browser", "github", "photoshop", "chrome", "edge", "explorer", "notepad",
-        "repository", "repo", "file", "folder", "image", "subject", "background",
-        "window", "tab", "settings", "desktop", "document", "email", "message",
-    )
 
     def __init__(self) -> None:
         self.previous_partial = ""
@@ -218,20 +213,12 @@ class IncrementalIntent:
         if not partial:
             self.previous_partial = ""
             self.current_partial = ""
-        verbs = [word for word in words if word in REVERSIBLE_VERBS or word in RISKY_VERBS]
-        targets = [word for word in words if word in self.TARGET_WORDS]
+        verbs = []
+        targets = []
         stop = lowered in STOP_PHRASES or any(lowered.endswith(" " + phrase) for phrase in STOP_PHRASES[:4])
         direction = any(phrase in lowered for phrase in DIRECTION_CHANGE)
         wake = any(lowered.startswith(phrase) for phrase in WAKE_PHRASES)
-        confidence = 0.35
-        if verbs:
-            confidence += 0.25
-        if targets:
-            confidence += 0.2
-        if stable and len(clean_words(stable)) >= 3:
-            confidence += 0.15
-        if not partial:
-            confidence += 0.1
+        confidence = 0.0
         return Intent(
             text=cleaned,
             stable_text=stable,
@@ -239,7 +226,7 @@ class IncrementalIntent:
             targets=targets,
             confidence=round(min(0.99, confidence), 2),
             partial=partial,
-            risky=any(word in RISKY_VERBS for word in words),
+            risky=False,
             stop=stop,
             direction_change=direction,
             wake=wake,
@@ -279,12 +266,11 @@ class EarlyPlan:
 
 
 class EarlyActionPlanner:
-    """Plans while the user is still speaking, gated by mode.
+    """Observation holder while the user is still speaking.
 
-    Example: open my browser, go to GitHub, find my AGT repository and
-    the browser step is ready before the sentence ends. A direction
-    change supersedes the forming plan immediately. Risky steps wait
-    for final speech outside full takeover.
+    It forms no plan and decides nothing. Partial and final transcripts
+    go to Muse as observations through the agent protocol. Stop and
+    direction change phrases only cancel local state as a safety reflex.
     """
 
     MODES = ("dry_run", "guide", "background", "drive", "full_takeover")
@@ -305,17 +291,9 @@ class EarlyActionPlanner:
         return self.mode
 
     def _steps_from(self, text: str) -> List[PlanStep]:
-        clauses = [part.strip(" .") for part in self.CLAUSE_SPLIT.split(text) if part.strip(" .")]
-        steps: List[PlanStep] = []
-        for clause in clauses:
-            words = clean_words(clause)
-            verbs = [word for word in words if word in REVERSIBLE_VERBS or word in RISKY_VERBS]
-            if not verbs:
-                continue
-            verb = verbs[0]
-            reversible = verb in REVERSIBLE_VERBS
-            steps.append(PlanStep(len(steps) + 1, verb, clause, reversible))
-        return steps
+        # No local planning. Steps come from Muse through the agent
+        # protocol, never from keyword matching on speech.
+        return []
 
     def feed_intent(self, intent: Intent) -> Dict[str, Any]:
         if intent.stop:
@@ -326,15 +304,13 @@ class EarlyActionPlanner:
             self._new_plan(intent)
             return {"event": "plan_superseded", "reason": "direction change", "cancelled": cancelled, "plan": self.current.as_dict() if self.current else None}
         plan = self._new_plan(intent)
-        ready = self.ready_steps(intent)
-        if ready and intent.partial:
-            self.early_ready_events += 1
         return {
-            "event": "early_plan" if intent.partial else "final_plan",
+            "event": "observation_for_agent",
             "plan": plan.as_dict(),
-            "ready_steps": [step.as_dict() for step in ready],
+            "ready_steps": [],
             "mode": self.mode,
-            "executable_now": bool(ready),
+            "executable_now": False,
+            "note": "Muse decides, no local keyword planning",
         }
 
     def _new_plan(self, intent: Intent) -> EarlyPlan:

@@ -783,12 +783,13 @@ class PhoenixVisionTests(unittest.TestCase):
         self.assertGreater(audio["transcript_events"], 0)
         self.assertFalse(audio["acoustic_features_are_speech_tokens"])
         intent = runtime.parse_voice_intent("Phoenix click Continue", partial=True)
-        self.assertEqual(intent["intent"], "click")
+        self.assertEqual(intent["intent"], "observation_for_agent")
         self.assertFalse(intent["ready"])
+        self.assertIsNone(intent["prepared_action"])
         plan = runtime.plan_goal("click Continue")
-        self.assertEqual(plan["steps"][0]["action"]["type"], "click_element")
-        executed = runtime.execute_plan("click Continue")
-        self.assertTrue(executed["executed"])
+        self.assertEqual(plan["steps"], [])
+        stop = runtime.parse_voice_intent("stop", partial=False)
+        self.assertEqual(stop["intent"], "stop_safety")
         adapted = runtime.adapt_stream(
             {"average_frame_age_ms": 30, "fps": 15}
         )

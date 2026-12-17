@@ -161,17 +161,17 @@ class AudioStreamTests(unittest.TestCase):
         self.assertEqual(stable_prefix("open my browser go", "open my browser go to github"), "open my browser go")
         self.assertEqual(stable_prefix("open my browser", "close my browser"), "")
 
-    def test_partial_intent_early_plan_before_sentence_ends(self):
+    def test_partial_transcript_is_observation_not_local_plan(self):
         engine = StreamedAudioEngine(mode="drive")
         events = []
         events += engine.feed_transcript("open my browser", partial=True)
         events += engine.feed_transcript("open my browser go to github", partial=True)
         events += engine.feed_transcript("open my browser go to github find my agt repository and", partial=True)
-        plans = [event for event in events if event.get("event") == "early_plan"]
-        self.assertTrue(plans)
-        self.assertTrue(any(event.get("executable_now") for event in plans))
-        actions = [step["action"] for step in plans[-1]["plan"]["steps"]]
-        self.assertIn("open", actions)
+        observations = [event for event in events if event.get("event") == "observation_for_agent"]
+        self.assertTrue(observations)
+        self.assertFalse(any(event.get("executable_now") for event in observations))
+        self.assertEqual(observations[-1]["plan"]["steps"], [])
+        self.assertEqual(observations[-1]["ready_steps"], [])
 
     def test_direction_change_cancels_and_supersedes(self):
         engine = StreamedAudioEngine(mode="drive")
@@ -187,17 +187,13 @@ class AudioStreamTests(unittest.TestCase):
             events = engine.feed_transcript("stop phoenix", partial=False)
             self.assertTrue(any(event.get("event") == "stop" for event in events), mode)
 
-    def test_mode_gating_guide_never_executes_risky_waits(self):
-        guide = StreamedAudioEngine(mode="guide")
-        events = guide.feed_transcript("open my browser delete the file", partial=False)
-        plan = [event for event in events if event.get("event") == "final_plan"][0]
-        self.assertFalse(plan["executable_now"])
-        drive = StreamedAudioEngine(mode="drive")
-        events = drive.feed_transcript("open my browser delete the file", partial=True)
-        plan = [event for event in events if event.get("event") == "early_plan"][0]
-        ready_actions = [step["action"] for step in plan["ready_steps"]]
-        self.assertIn("open", ready_actions)
-        self.assertNotIn("delete", ready_actions)
+    def test_no_mode_executes_from_keywords(self):
+        for mode in ("guide", "drive", "full_takeover"):
+            engine = StreamedAudioEngine(mode=mode)
+            events = engine.feed_transcript("open my browser delete the file", partial=False)
+            plan = [event for event in events if event.get("event") == "observation_for_agent"][0]
+            self.assertFalse(plan["executable_now"], mode)
+            self.assertEqual(plan["ready_steps"], [], mode)
 
     def test_barge_in_mute_and_wake(self):
         engine = StreamedAudioEngine(mode="drive", require_wake=True)
@@ -212,10 +208,12 @@ class AudioStreamTests(unittest.TestCase):
         self.assertEqual(engine.feed_transcript("open chrome", partial=True)[0]["event"], "muted")
         self.assertEqual(engine.feed_pcm(pcm_tone(0.05))[0]["event"], "muted")
 
-    def test_intent_confidence_and_risk(self):
+    def test_no_keyword_intent_classification(self):
         intent = IncrementalIntent().feed("delete the image file", partial=False)
-        self.assertTrue(intent.risky)
-        self.assertGreater(intent.confidence, 0.5)
+        self.assertFalse(intent.risky)
+        self.assertEqual(intent.confidence, 0.0)
+        self.assertEqual(intent.verbs, [])
+        self.assertEqual(intent.targets, [])
 
 
 class BridgeIntegrationTests(unittest.TestCase):
@@ -255,7 +253,7 @@ class BridgeIntegrationTests(unittest.TestCase):
         self.assertIn("screen_point", payload)
         status, body = self.call("POST", "/intent", {"text": "open my browser go to github", "partial": True})
         payload = json.loads(body)
-        self.assertTrue(any(event.get("event") == "early_plan" for event in payload["events"]))
+        self.assertTrue(any(event.get("event") == "observation_for_agent" for event in payload["events"]))
         status, body = self.call("POST", "/plan_cancel", {"reason": "test cancel"})
         self.assertTrue(json.loads(body)["ok"])
         status, body = self.call("GET", "/visual_stream?seconds=1&fps=10")

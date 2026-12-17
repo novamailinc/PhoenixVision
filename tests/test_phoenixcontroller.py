@@ -103,7 +103,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(metrics["frame_age"]["maximum_ms"], 25.0)
 
     def test_update_check_requires_consent(self):
-        result = pc.check_for_update(fetcher=lambda url: {"version": "4.4.0", "download_url": "https://example.com/app.zip"})
+        result = pc.check_for_update(fetcher=lambda url: {"version": "4.5.0", "download_url": "https://example.com/app.zip"})
         self.assertTrue(result["update_available"])
         self.assertTrue(result["install_requires_consent"])
         same = pc.check_for_update(fetcher=lambda url: {"version": pc.VERSION})
@@ -118,7 +118,7 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(failed["ok"])
 
     def test_version(self):
-        self.assertEqual(pc.VERSION, "4.3.0")
+        self.assertEqual(pc.VERSION, "4.4.0")
 
 
 class BridgeControllerIntegrationTests(unittest.TestCase):
@@ -165,13 +165,13 @@ class BridgeControllerIntegrationTests(unittest.TestCase):
     def test_controller_http_flow_and_tray(self):
         status, health = self.call("GET", "/health")
         self.assertEqual(status, 200)
-        self.assertEqual(health["version"], "4.3.0")
+        self.assertEqual(health["version"], "4.4.0")
         status, refused = self.call("POST", "/controller/action", {"name": "Click", "kind": "click", "payload": {"x": 10, "y": 10}})
         self.assertEqual(status, 403)
         status, armed = self.call("POST", "/arm", {"minutes": 5, "reason": "test", "scope": "full", "full_takeover": True})
         self.assertEqual(status, 200)
         self.assertTrue(armed["published_controller"]["health"]["armed"])
-        self.assertEqual(armed["version"], "4.3.0")
+        self.assertEqual(armed["version"], "4.4.0")
         status, heard = self.call("POST", "/controller/instruction", {"text": "Move to Continue and click it"})
         self.assertEqual(status, 200)
         self.assertTrue(heard["ok"])
@@ -205,7 +205,7 @@ class BridgeControllerIntegrationTests(unittest.TestCase):
         self.assertEqual(tray["tray"]["state"], "armed")
         self.assertIn("Check for updates", tray["tray"]["menu"])
         self.assertIn("Emergency stop", tray["tray"]["menu"])
-        status, update = self.call("POST", "/controller/update_check", {"manifest": {"version": "4.3.0"}})
+        status, update = self.call("POST", "/controller/update_check", {"manifest": {"version": "4.4.0"}})
         self.assertEqual(status, 200)
         self.assertFalse(update["update_available"])
         self.assertTrue(update["install_requires_consent"])
@@ -271,11 +271,19 @@ class ShippedBackendTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             phoenixvision.choose_backend("demo")
 
-    def test_auto_backend_refuses_to_simulate_off_windows(self):
+    def test_auto_backend_is_real_or_refuses_plainly(self):
         import os
         import phoenixvision
         if os.name == "nt":
             self.skipTest("real Windows desktop present")
-        with self.assertRaises(RuntimeError) as caught:
-            phoenixvision.choose_backend("auto")
-        self.assertIn("Nothing was simulated", str(caught.exception))
+        try:
+            backend = phoenixvision.choose_backend("auto")
+        except RuntimeError as caught:
+            self.assertIn("Nothing was simulated", str(caught.exception))
+        else:
+            # Linux X11 desktop present: real backend, never simulated.
+            from phoenixx11 import X11Backend
+            self.assertIsInstance(
+                backend, (phoenixvision.PyAutoGuiBackend, X11Backend))
+            info = backend.screen_info()
+            self.assertGreater(info.width, 0)
