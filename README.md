@@ -82,7 +82,7 @@ New endpoints cover concurrent state, start, stop, instruction, action and inter
 
 Proof. Run tests/proof_concurrent.py for the rehearsal scenario. It hears an instruction while speech continues, starts Photoshop before the sentence ends, observes loading and controls, moves and clicks, observes the result during operation, corrects a wrong tool mistake, accepts the next instruction while busy, cancels on barge in, and measures queue depth, stale discard, frame age, action latency and verification. No PC install or PC test runs until Zenas gives the go.
 
-Version 4.3.0
+Version 4.3.1
 
 Real backend only. The shipped Windows path contains no mock, demo, rehearsal, or fake backend. Auto mode tries the real PyAutoGui backend first, then the real native Windows backend. If neither can start, Phoenix Vision stops with the exact reason and simulates nothing. Test doubles live under tests only, are excluded from the install package, and can never be selected in the product.
 

@@ -748,7 +748,11 @@ class PhoenixVisionTests(unittest.TestCase):
         backend.press_key("ctrl+s")
         backend.mouse_down("left")
         backend.mouse_up("left")
-        self.assertTrue(any(call[0] == "click" for call in fake.calls))
+        # Click is mouse down plus mouse up at the exact path end point,
+        # which avoids a second PyAutoGUI move inside its click call.
+        self.assertTrue(any(call[0] == "mouseDown" for call in fake.calls))
+        self.assertTrue(any(call[0] == "mouseUp" for call in fake.calls))
+        self.assertEqual(fake.point, (220, 288))
         self.assertTrue(any(call[0] == "write" for call in fake.calls))
         self.assertTrue(any(call[0] == "hotkey" for call in fake.calls))
         self.assertEqual(backend.pixel_color(220, 288), (22, 132, 92))

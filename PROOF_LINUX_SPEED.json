@@ -1,0 +1,89 @@
+{
+ "name": "Phoenix Vision Linux speed proof",
+ "version": "4.3.1",
+ "date_utc": "2026-12-17",
+ "environment": "Linux virtual machine, Xvfb virtual display 1920x1080, PyAutoGUI 0.9.54 with python3 Xlib, target grid app 8 by 4 cells logging every landed click with cell identity",
+ "counting_rule": "Only clicks the target app received on the intended cell count. Attempted, landed and verified are reported separately.",
+ "baseline_as_shipped": {
+  "linux_start": "failed, PyAutoGuiBackend inherited the Windows backend constructor and raised on Linux",
+  "after_linux_start_fix_only_balanced_grid_verified_per_minute": 29.4,
+  "after_linux_start_fix_only_fastest_grid_verified_per_minute": 39.8,
+  "root_cause": "MINIMUM_DURATION and MINIMUM_SLEEP zeroed, so PyAutoGUI timed moves took up to one step per screen pixel, over one second per click"
+ },
+ "final": {
+  "sustained_grid_60s_fastest_mouse3": {
+   "verified": 674,
+   "verified_per_minute": 672.9,
+   "hit_rate_pct": 100.0,
+   "avg_travel_px": 777.5,
+   "latency_ms_mean": 89.15,
+   "latency_ms_p50": 91.21,
+   "latency_ms_p95": 161.52
+  },
+  "burst_grid_15s_fastest_mouse3": {
+   "verified_per_minute": 661.5,
+   "hit_rate_pct": 100.0
+  },
+  "burst_same_target_10s_fastest_mouse3": {
+   "verified_per_minute": 2205.8,
+   "hit_rate_pct": 100.0
+  },
+  "grid_20s_fastest_mouse1": {
+   "verified_per_minute": 334.2,
+   "hit_rate_pct": 100.0,
+   "avg_travel_px": 806.5,
+   "latency_ms_mean": 179.54
+  },
+  "grid_20s_fast_mouse1": {
+   "verified_per_minute": 184.7,
+   "hit_rate_pct": 100.0
+  },
+  "grid_15s_balanced_mouse1": {
+   "verified_per_minute": 90.1,
+   "hit_rate_pct": 100.0
+  },
+  "scheduler_controller_120_clicks": {
+   "verified": 120,
+   "verified_per_minute": 708.2,
+   "action_latency_ms_mean": 83.264,
+   "action_latency_ms_p95": 142.285
+  },
+  "interrupt_50_queued": {
+   "ms": 2.632,
+   "dropped": 50
+  },
+  "typing_fastest": {
+   "chars_per_second": 178.6,
+   "key_events_received": 59,
+   "chars": 57
+  },
+  "scroll": {
+   "actions_per_minute": 7845.1,
+   "wheel_events_received": 60,
+   "actions": 20
+  },
+  "drag": {
+   "actions_per_minute": 279.7,
+   "motion_events_received": 456,
+   "actions": 20
+  },
+  "capture_crop_320x180_ms_mean": 1.04,
+  "capture_crop_640x360_ms_mean": 28.74,
+  "capture_full_1920x1080_ms_mean": 1965.23,
+  "audio_stream_chunks_per_second": 163540.3,
+  "audio_realtime_factor": 3270.8,
+  "concurrent_proof": {
+   "frames_seen": 412,
+   "latest_age_ms": 4.228,
+   "transitions_seen": 58,
+   "model_calls": 14
+  }
+ },
+ "comparison": "Skydive figure given by Zenas is 300 clicks a minute. Executor only measurement here beats it on the grid at fastest settings, 334 a minute at default mouse speed and 673 a minute sustained at mouse speed 3, both 100 percent on target. This excludes model reasoning time between decisions, so it is not a full task speed claim.",
+ "limits": [
+  "Virtual display with software rendering. Full frame Xlib capture is slow here, about 2 seconds, while low resolution crops are 1 to 29 milliseconds. Real hardware capture will differ.",
+  "Windows PC path not tested in this pass. The PyAutoGUI path is shared, native Windows backend unchanged.",
+  "No real microphone in this environment. Audio numbers are engine throughput on real PCM chunk processing, not live speech.",
+  "Shared virtual CPU throttling shows in p95 latency spikes."
+ ]
+}

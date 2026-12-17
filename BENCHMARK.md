@@ -41,3 +41,7 @@ Open benchmark traces.
 Windows first.
 No API key.
 No Tailscale.
+
+Measured Linux speed proof December 17 2026
+
+Virtual display 1920 by 1080, target grid logging landed clicks, only on target clicks counted. Baseline after Linux start fix only was 29.4 verified clicks a minute balanced and 39.8 fastest, root cause PyAutoGUI timed move step explosion. Final sustained 60 seconds fastest mouse speed 3 was 672.9 verified a minute at 100 percent on target. Fastest default mouse speed was 334.2 verified a minute at 100 percent. Scheduler path 708.2 verified a minute. Interrupt 2.632 milliseconds for 50 queued actions. Capture crop 320 by 180 averaged 1.04 milliseconds, crop 640 by 360 averaged 28.74 milliseconds, full frame averaged 1965.23 milliseconds under software rendering. Audio engine processed 163540.3 chunks a second. Executor numbers exclude model reasoning time. Full record in PROOF_LINUX_SPEED.json.

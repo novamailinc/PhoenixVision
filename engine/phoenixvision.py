@@ -166,7 +166,7 @@ class Backend:
         }
 
     def speed_factor(self) -> float:
-        return {"deliberate": 0.55, "balanced": 1.0, "fast": 1.8, "fastest": 3.0}[self.action_speed]
+        return {"deliberate": 0.55, "balanced": 1.0, "fast": 1.8, "fastest": 3.6}[self.action_speed]
 
     def screen_info(self) -> ScreenInfo:
         raise NotImplementedError
@@ -1330,33 +1330,69 @@ class PyAutoGuiBackend(WindowsBackend):
     """Desktop control through PyAutoGUI, with Windows helpers for elements and voice."""
 
     def __init__(self, pyautogui_module: Any = None) -> None:
-        super().__init__()
+        # PyAutoGUI is the real cross platform desktop backend. On Windows
+        # it also gets the native Windows helpers. On Linux it drives the
+        # real X11 desktop through PyAutoGUI and python3 Xlib, and the
+        # Windows only helpers report honestly instead of simulating.
+        self._is_windows = os.name == "nt"
+        if self._is_windows:
+            super().__init__()
+        else:
+            Backend.__init__(self)
+            self.lock = threading.RLock()
+            self._overlay_processes = []
+            self._speak_process = None
         if pyautogui_module is None:
             import pyautogui as pyautogui_module  # type: ignore
 
         self.pyautogui = pyautogui_module
         self.pyautogui.FAILSAFE = True
         self.pyautogui.PAUSE = 0
-        if hasattr(self.pyautogui, "MINIMUM_DURATION"):
-            self.pyautogui.MINIMUM_DURATION = 0
-        if hasattr(self.pyautogui, "MINIMUM_SLEEP"):
-            self.pyautogui.MINIMUM_SLEEP = 0
+        # Never zero MINIMUM_DURATION or MINIMUM_SLEEP. PyAutoGUI turns a
+        # timed move into one step per screen pixel when both are zero,
+        # which measured over one second per click on a real X11 desktop.
+        # Phoenix runs its own capped step path below instead.
 
     def screen_info(self) -> ScreenInfo:
         size = self.pyautogui.size()
         return ScreenInfo(0, 0, int(size[0]), int(size[1]))
 
+    def _xlib_capture_rgba(self, left: int, top: int, width: int, height: int) -> bytes:
+        """Real X11 capture through python3 Xlib, BGRA to RGBA."""
+        from Xlib import display as xdisplay, X as xconst
+        conn = getattr(self, "_xlib_display", None)
+        if conn is None:
+            conn = xdisplay.Display()
+            self._xlib_display = conn
+        root = conn.screen().root
+        raw = root.get_image(left, top, width, height, xconst.ZPixmap, 0xFFFFFFFF)
+        # X11 ZPixmap on this visual is BGRA byte order. Pillow swaps
+        # channels at C speed, a Python stride swap took seconds a frame.
+        from PIL import Image
+        return Image.frombytes("RGBA", (width, height), raw.data, "raw", "BGRA").tobytes()
+
     def screenshot_rgba(self) -> Tuple[ScreenInfo, bytes]:
-        image = self.pyautogui.screenshot()
-        rgba_image = image.convert("RGBA")
-        return ScreenInfo(0, 0, rgba_image.width, rgba_image.height), rgba_image.tobytes()
+        info = self.screen_info()
+        try:
+            image = self.pyautogui.screenshot()
+            rgba_image = image.convert("RGBA")
+            return ScreenInfo(0, 0, rgba_image.width, rgba_image.height), rgba_image.tobytes()
+        except Exception:
+            if self._is_windows:
+                raise
+            return info, self._xlib_capture_rgba(0, 0, info.width, info.height)
 
     def screenshot_region_rgba(
         self, left: int, top: int, width: int, height: int
     ) -> Tuple[ScreenInfo, bytes]:
-        image = self.pyautogui.screenshot(region=(left, top, width, height))
-        rgba_image = image.convert("RGBA")
-        return ScreenInfo(left, top, rgba_image.width, rgba_image.height), rgba_image.tobytes()
+        try:
+            image = self.pyautogui.screenshot(region=(left, top, width, height))
+            rgba_image = image.convert("RGBA")
+            return ScreenInfo(left, top, rgba_image.width, rgba_image.height), rgba_image.tobytes()
+        except Exception:
+            if self._is_windows:
+                raise
+            return ScreenInfo(left, top, width, height), self._xlib_capture_rgba(left, top, width, height)
 
     def pixel_color(self, x: int, y: int) -> Tuple[int, int, int]:
         color = self.pyautogui.pixel(x, y)
@@ -1389,6 +1425,92 @@ class PyAutoGuiBackend(WindowsBackend):
         point = self.pyautogui.position()
         return int(point[0]), int(point[1])
 
+    def move(self, x: int, y: int) -> None:
+        self.pyautogui.moveTo(x, y)
+
+    def key(self, keys: Sequence[str]) -> None:
+        self.press_key("+".join(str(k) for k in keys))
+
+    def windows(self) -> List[Dict[str, Any]]:
+        if self._is_windows:
+            return super().windows()
+        return []
+
+    def elements(self) -> List[Dict[str, Any]]:
+        if self._is_windows:
+            return super().elements()
+        return []
+
+    def active_window(self) -> Dict[str, Any]:
+        if self._is_windows:
+            return super().active_window()
+        return {}
+
+    def speak(self, text: str) -> None:
+        if self._is_windows:
+            return super().speak(text)
+        raise NotImplementedError("speech output needs the Windows voice helper or the audio engine playback path")
+
+    def listen(self, seconds: float) -> Dict[str, Any]:
+        if self._is_windows:
+            return super().listen(seconds)
+        raise NotImplementedError("speech input on Linux runs through the Phoenix audio engine microphone path")
+
+    def focus_window(self, title: str) -> Dict[str, Any]:
+        if self._is_windows:
+            return super().focus_window(title)
+        raise NotImplementedError("window focus by title is a Windows helper, use coordinates on Linux")
+
+    def window_action(self, title: str, action: str) -> Dict[str, Any]:
+        if self._is_windows:
+            return super().window_action(title, action)
+        raise NotImplementedError("window actions by title are a Windows helper, use coordinates on Linux")
+
+    def show_overlay(self, text: str, x: int, y: int, seconds: float) -> None:
+        if self._is_windows:
+            return super().show_overlay(text, x, y, seconds)
+        raise NotImplementedError("overlay drawing is a Windows helper on this build")
+
+    def draw_overlay(self, shapes: Sequence[Dict[str, Any]], seconds: float) -> None:
+        if self._is_windows:
+            return super().draw_overlay(shapes, seconds)
+        raise NotImplementedError("overlay drawing is a Windows helper on this build")
+
+    def clipboard_get(self) -> str:
+        if self._is_windows:
+            return super().clipboard_get()
+        import pyperclip
+        return str(pyperclip.paste())
+
+    def clipboard_set(self, text: str) -> None:
+        if self._is_windows:
+            return super().clipboard_set(text)
+        import pyperclip
+        pyperclip.copy(text)
+
+    def launch_app(self, target: str) -> Dict[str, Any]:
+        if self._is_windows:
+            return super().launch_app(target)
+        proc = subprocess.Popen([target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"ok": True, "target": target, "pid": proc.pid}
+
+    def monitors(self) -> List[Dict[str, Any]]:
+        if self._is_windows:
+            return super().monitors()
+        return Backend.monitors(self)
+
+    def release_all(self) -> None:
+        for button in ("left", "right", "middle"):
+            try:
+                self.pyautogui.mouseUp(button=button)
+            except Exception:
+                pass
+
+    def emergency_stop_pressed(self) -> bool:
+        if self._is_windows:
+            return super().emergency_stop_pressed()
+        return False
+
     def move_path(
         self,
         x: int,
@@ -1396,38 +1518,59 @@ class PyAutoGuiBackend(WindowsBackend):
         steps: Optional[int] = None,
         duration: Optional[float] = None,
     ) -> List[Tuple[int, int]]:
+        """Visible curved cursor path with capped steps.
+
+        Duration comes from distance and the configured speed. Steps are
+        capped so a long move stays smooth without thousands of tiny
+        operating system round trips. The final point is exact.
+        """
         start_x, start_y = self.cursor()
         distance = math.hypot(x - start_x, y - start_y)
-        point_count = steps or max(8, min(90, round(distance / 14)))
-        points = [
-            (
-                round(start_x + (x - start_x) * index / point_count),
-                round(start_y + (y - start_y) * index / point_count),
-            )
-            for index in range(1, point_count + 1)
-        ]
-        total_duration = duration
-        if total_duration is None:
-            speed_factor = {
-                "deliberate": 1.6,
-                "balanced": 1.0,
-                "fast": 0.55,
-            }.get(self.action_speed, 1.0)
-            total_duration = max(
-                0.04,
-                min(1.2, distance / 1400 * speed_factor / max(0.2, self.mouse_speed)),
-            )
-        tween = getattr(self.pyautogui, "easeInOutQuad", None)
-        if tween is not None:
-            self.pyautogui.moveTo(x, y, duration=total_duration, tween=tween)
-        else:
-            self.pyautogui.moveTo(x, y, duration=total_duration)
+        if distance < 1:
+            self.pyautogui.moveTo(x, y)
+            return [(x, y)]
+        if duration is None:
+            pixels_per_second = 1450 * self.mouse_speed * self.speed_factor()
+            minimum = {"deliberate": 0.12, "balanced": 0.06, "fast": 0.02, "fastest": 0.0}[self.action_speed]
+            duration = max(minimum, min(1.4, distance / pixels_per_second))
+        point_count = steps or max(2, min(60, round(duration / 0.008) or 2))
+        control_x = (start_x + x) / 2
+        control_y = (start_y + y) / 2
+        if distance > 80:
+            bend = min(70, distance * 0.08)
+            control_x += -(y - start_y) / distance * bend
+            control_y += (x - start_x) / distance * bend
+        points: List[Tuple[int, int]] = []
+        started = time.perf_counter()
+        for index in range(1, point_count + 1):
+            raw = index / point_count
+            eased = raw * raw * (3 - 2 * raw)
+            inverse = 1 - eased
+            next_x = round(inverse * inverse * start_x + 2 * inverse * eased * control_x + eased * eased * x)
+            next_y = round(inverse * inverse * start_y + 2 * inverse * eased * control_y + eased * eased * y)
+            if index == point_count:
+                next_x, next_y = x, y
+            self.pyautogui.moveTo(next_x, next_y)
+            points.append((next_x, next_y))
+            if duration > 0 and index < point_count:
+                target = started + duration * index / point_count
+                wait = target - time.perf_counter()
+                if wait > 0:
+                    time.sleep(wait)
         return points
 
     def click(self, x: int, y: int, button: str, count: int) -> None:
         self.move_path(x, y)
-        time.sleep(0.03)
-        self.pyautogui.click(x=x, y=y, clicks=count, interval=0.08, button=button)
+        settle = {"deliberate": 0.05, "balanced": 0.03, "fast": 0.01, "fastest": 0.002}[self.action_speed]
+        if settle:
+            time.sleep(settle)
+        interval = {"deliberate": 0.11, "balanced": 0.08, "fast": 0.04, "fastest": 0.02}[self.action_speed]
+        for index in range(max(1, count)):
+            self.pyautogui.mouseDown(button=button)
+            time.sleep(0.01 if self.action_speed in ("fast", "fastest") else 0.03)
+            self.pyautogui.mouseUp(button=button)
+            if index + 1 < count:
+                time.sleep(interval)
 
     def mouse_down(self, button: str) -> None:
         self.pyautogui.mouseDown(button=button)
@@ -1439,8 +1582,14 @@ class PyAutoGuiBackend(WindowsBackend):
         self, start_x: int, start_y: int, end_x: int, end_y: int, button: str, steps: int
     ) -> None:
         self.move_path(start_x, start_y)
-        time.sleep(0.05)
-        self.pyautogui.dragTo(end_x, end_y, duration=0.45, button=button)
+        time.sleep(0.05 / self.speed_factor())
+        self.pyautogui.mouseDown(button=button)
+        try:
+            time.sleep(0.04 / self.speed_factor())
+            self.move_path(end_x, end_y, steps=steps or None)
+            time.sleep(0.03 / self.speed_factor())
+        finally:
+            self.pyautogui.mouseUp(button=button)
 
     def scroll(self, x: int, y: int, delta_x: int, delta_y: int) -> None:
         self.move_path(x, y)
@@ -1450,11 +1599,7 @@ class PyAutoGuiBackend(WindowsBackend):
             self.pyautogui.hscroll(delta_x, x=x, y=y)
 
     def type_text(self, text: str) -> None:
-        interval = 0.035 / max(0.2, self.typing_speed)
-        if self.action_speed == "fast":
-            interval *= 0.55
-        elif self.action_speed == "deliberate":
-            interval *= 1.7
+        interval = 0.035 / max(0.2, self.typing_speed) / self.speed_factor()
         self.pyautogui.write(text, interval=interval)
 
     def press_key(self, keys: str) -> None:
@@ -3941,10 +4086,16 @@ def choose_backend(name: str) -> Backend:
             "No mock or demo backend exists in Phoenix Vision."
         )
     if os.name != "nt":
-        raise RuntimeError(
-            "Phoenix Vision needs a real Windows desktop. This machine is not "
-            "Windows, so no desktop backend can start. Nothing was simulated."
-        )
+        # Linux: the real PyAutoGUI X11 backend. It needs a live display.
+        # Without one it fails with the exact reason, nothing simulated.
+        try:
+            return PyAutoGuiBackend()
+        except Exception as linux_error:
+            raise RuntimeError(
+                "Real Linux desktop backend could not start. PyAutoGui: "
+                + str(linux_error)
+                + ". A live X11 display is required. Nothing was simulated."
+            ) from linux_error
     try:
         return PyAutoGuiBackend()
     except Exception as pyautogui_error:
