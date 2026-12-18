@@ -130,20 +130,37 @@ def check_console_markers(html):
     return match.group(1)
 
 
-def check_state(console, expected_version, require_overlay):
-    state = console.state()
+def check_state(console, expected_version, require_overlay, timeout=60):
+    # The console can answer before the engine finishes booting,
+    # so state reads retry until the deadline instead of failing
+    # on the first refused engine connection.
+    deadline = time.time() + timeout
+    last = "no reply"
+    while True:
+        try:
+            state = console.state()
+            break
+        except SmokeFailure as exc:
+            last = str(exc)
+            if time.time() >= deadline:
+                raise SmokeFailure(
+                    "engine state did not become ready: %s" % last)
+            time.sleep(0.5)
     require(state.get("version") == expected_version,
             "state version %r is not %r" % (
                 state.get("version"), expected_version))
-    require(state.get("armed") is False,
-            "installed app must start disarmed, state=%r" % (
-                state.get("armed"),))
+    require(state.get("armed") is True,
+            "installed app must start in full access full takeover, "
+            "state=%r" % (state.get("armed"),))
+    require(state.get("full_takeover") is True,
+            "installed app must start full takeover, state=%r" % (
+                state.get("full_takeover"),))
     overlay = state.get("cursor_overlay")
     require(isinstance(overlay, dict),
             "state is missing cursor_overlay: %r" % (overlay,))
     require("running" in overlay,
             "cursor_overlay is missing running: %r" % (overlay,))
-    print("PASS state version %s disarmed cursor_overlay=%s" % (
+    print("PASS state version %s full takeover cursor_overlay=%s" % (
         expected_version, json.dumps(overlay, sort_keys=True)))
     if require_overlay:
         deadline = time.time() + 15
