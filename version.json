@@ -1,1 +1,6 @@
-{"download_url": "https://github.com/novamailinc/PhoenixVision", "name": "Phoenix Vision", "notes": "Real Phoenix host embedding with live phone voice return leg, wake anywhere in the sentence, seven agent swarm with reserved cursor colours on isolated environments, smooth 60 frame overlay, and full access full takeover startup default with emergency stop.", "version": "5.0.9"}
+{
+  "download_url": "https://github.com/novamailinc/PhoenixVision",
+  "name": "Phoenix Vision",
+  "notes": "WhatsApp is the task channel. PC voice and the voice link are optional and never required. Mouse guard syncs to the real cursor before the first Phoenix action so setup movement cannot disarm startup full takeover. Screen, mouse, keyboard and swarm work through the relay from Phoenix tasks.",
+  "version": "5.0.10"
+}

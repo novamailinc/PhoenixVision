@@ -60,7 +60,7 @@ except Exception:  # pragma: no cover
     DirectTransportServer = None  # type: ignore
 
 
-VERSION = "5.0.9"
+VERSION = "5.0.10"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -1754,6 +1754,7 @@ class BridgeState:
     startup_default_active: bool = False
     last_action_at: float = 0.0
     action_count: int = 0
+    action_count_at_arm: int = 0
     frame_count: int = 0
     expected_cursor: Optional[Tuple[int, int]] = None
     last_frame_hash: str = ""
@@ -2108,6 +2109,7 @@ class BridgeState:
             else:
                 self.settings["full_takeover"] = False
             self.expected_cursor = self.backend.cursor()
+            self.action_count_at_arm = self.action_count
             self.audit(
                 "armed",
                 {"minutes": minutes, "reason": self.armed_reason, "scope": scope, "full_takeover": self.full_takeover},
@@ -4720,6 +4722,15 @@ class BridgeState:
             expected = self.expected_cursor
             moved = max(abs(actual[0] - expected[0]), abs(actual[1] - expected[1]))
             if moved > 40 and time.time() - self.last_action_at > 1.0:
+                if self.action_count <= self.action_count_at_arm:
+                    # Startup full takeover arms before Zenas has
+                    # finished positioning his own mouse and speaking.
+                    # Movement before the first Phoenix action in this
+                    # armed session is setup, not a takeover fight.
+                    # Sync to the real cursor and proceed. Once
+                    # Phoenix has acted, external movement disarms.
+                    self.expected_cursor = actual
+                    return
                 self.disarm("user mouse takeover detected")
                 raise PermissionError("user mouse takeover detected; session disarmed")
 

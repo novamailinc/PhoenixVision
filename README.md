@@ -1,3 +1,7 @@
+## Version 5.0.10 WhatsApp tasks, mouse guard fix
+
+Zenas gives tasks to Phoenix on WhatsApp. Phoenix works the PC screen, mouse, keyboard and swarm through the relay and replies on WhatsApp. PC voice and the voice link are optional only and never required. The mouse guard now syncs to the real cursor before the first Phoenix action, so setup mouse movement after startup full takeover cannot disarm the session. External movement after Phoenix has acted still disarms. Detail in [RELEASE_NOTES_5_0_10.md](RELEASE_NOTES_5_0_10.md).
+
 ## Version 5.0.9 real Phoenix host, swarm agents, full takeover default
 
 Phoenix reasoning now sits inside the persistent session through the host decision provider. Each wake observation is published with the freshest frame, Phoenix writes the decision naming that observation, and only validated actions return to the action lane. Live phone voice returns through the relay bridge into the same session, and wake works anywhere in the sentence, so Hello Phoenix acts the same as Phoenix at the start. Partial speech opens the awake window at once.

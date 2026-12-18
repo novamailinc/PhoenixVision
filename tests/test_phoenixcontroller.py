@@ -122,7 +122,7 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(failed["ok"])
 
     def test_version(self):
-        self.assertEqual(pc.VERSION, "5.0.9")
+        self.assertEqual(pc.VERSION, "5.0.10")
 
     def test_bounded_queue_and_idempotent_schedule(self):
         controller = pc.PersistentController(
@@ -279,13 +279,13 @@ class BridgeControllerIntegrationTests(unittest.TestCase):
     def test_controller_http_flow_and_tray(self):
         status, health = self.call("GET", "/health")
         self.assertEqual(status, 200)
-        self.assertEqual(health["version"], "5.0.9")
+        self.assertEqual(health["version"], "5.0.10")
         status, refused = self.call("POST", "/controller/action", {"name": "Click", "kind": "click", "payload": {"x": 10, "y": 10}})
         self.assertEqual(status, 403)
         status, armed = self.call("POST", "/arm", {"minutes": 5, "reason": "test", "scope": "full", "full_takeover": True})
         self.assertEqual(status, 200)
         self.assertTrue(armed["published_controller"]["health"]["armed"])
-        self.assertEqual(armed["version"], "5.0.9")
+        self.assertEqual(armed["version"], "5.0.10")
         status, heard = self.call("POST", "/controller/instruction", {"text": "Move to Continue and click it"})
         self.assertEqual(status, 200)
         self.assertTrue(heard["ok"])

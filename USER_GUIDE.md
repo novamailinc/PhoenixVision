@@ -7,11 +7,11 @@ Start Phoenix Vision
 1. Double click the Phoenix Vision desktop shortcut.
 2. Wait for the Phoenix Vision window and the tray icon.
 3. Phoenix Vision starts in full access full takeover by default.
-4. Speak naturally. You can give the next instruction before the current task finishes.
+4. Talk to Phoenix on WhatsApp and give the tasks there. Phoenix works the screen, mouse, keyboard and swarm and replies on WhatsApp. PC voice is optional only.
 
 Stop Phoenix Vision
 
-1. Say stop at any time.
+1. Tell Phoenix to stop on WhatsApp, or say stop if PC voice is on.
 2. Or tap Emergency stop in the Phoenix Vision window.
 3. Or use Emergency stop from the tray icon menu.
 4. Moving the mouse by hand also triggers takeover protection.

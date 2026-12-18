@@ -615,6 +615,22 @@ class PhoenixVisionTests(unittest.TestCase):
         state = self.client.json("GET", "/state")
         self.assertFalse(state["armed"])
 
+    def test_user_mouse_move_before_first_action_does_not_disarm(self):
+        self.client.json(
+            "POST", "/arm",
+            {"minutes": 5, "reason": "startup full takeover",
+             "scope": "full", "full_takeover": True},
+        )
+        # Zenas positions his own mouse after startup arming and
+        # before Phoenix has acted once. That is setup, not takeover.
+        self.backend.set_cursor_external(500, 500)
+        result = self.client.json(
+            "POST", "/action", {"type": "move", "x": 200, "y": 200})
+        self.assertTrue(result["ok"])
+        state = self.client.json("GET", "/state")
+        self.assertTrue(state["armed"])
+        self.assertEqual(state["cursor"], {"x": 200, "y": 200})
+
     def test_stop_file_and_invalid_coordinate(self):
         self.client.json(
             "POST", "/arm", {"minutes": 5, "reason": "stop test", "scope": "control"}
