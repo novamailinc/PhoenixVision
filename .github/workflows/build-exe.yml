@@ -192,10 +192,10 @@ jobs:
           tag_name: v${{ needs.preflight.outputs.version }}
           name: Phoenix Vision ${{ needs.preflight.outputs.version }}
           body: |
-            Phoenix Vision ${{ needs.preflight.outputs.version }} puts real Phoenix reasoning inside the direct persistent streaming session.
-            Frame, audio, transcript, decision, action and verification lanes stay live on one connection with reconnect, resume and heartbeat. Live phone voice returns through the relay bridge and wake works anywhere in the sentence.
-            Seven swarm agents stand in reserve under main Phoenix, each with its reserved cursor colour, exact Phoenix arrow, and its own isolated environment working a different program in parallel.
-            Phoenix Vision starts in full access full takeover by default. Emergency stop, voice stop and disarm end control for the live session.
+            Phoenix Vision ${{ needs.preflight.outputs.version }} fixes the PC stale frame gate and focus hang.
+            Frame sight adapts to measured capture cadence, persisted low gate values migrate to a safe floor, and actions wait or capture fresh sight between frames. Frozen capture still refuses after a bounded wait.
+            Window titles and enumeration are time bounded, hung windows are skipped, focus is one timed operation, and actions no longer hold the state lock, so frame, state and stop remain responsive.
+            WhatsApp remains the task channel. Phoenix Vision starts in full access full takeover by default, with emergency stop ending control for the live session.
             Windows PhoenixVision.exe and Linux phoenix-vision DEB both built fresh and smoke tested in Actions.
             Download only the file for your computer.
           files: |

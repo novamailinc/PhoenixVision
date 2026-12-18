@@ -1,6 +1,6 @@
 {
   "download_url": "https://github.com/novamailinc/PhoenixVision",
   "name": "Phoenix Vision",
-  "notes": "WhatsApp is the task channel. PC voice and the voice link are optional and never required. Mouse guard syncs to the real cursor before the first Phoenix action so setup movement cannot disarm startup full takeover. Screen, mouse, keyboard and swarm work through the relay from Phoenix tasks.",
-  "version": "5.0.10"
+  "notes": "Frame sight adapts to measured capture cadence and actions wait or capture fresh sight between frames. Window focus is time bounded, hung windows are skipped, and actions no longer hold the state lock. WhatsApp remains the task channel.",
+  "version": "5.0.11"
 }

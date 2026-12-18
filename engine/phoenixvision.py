@@ -60,11 +60,17 @@ except Exception:  # pragma: no cover
     DirectTransportServer = None  # type: ignore
 
 
-VERSION = "5.0.10"
+VERSION = "5.0.11"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
 MAX_ARM_MINUTES = 120
+MIN_FRAME_AGE_LIMIT_MS = 750.0
+MAX_ADAPTIVE_FRAME_AGE_LIMIT_MS = 2000.0
+FRESH_FRAME_WAIT_SECONDS = 1.5
+WINDOW_OPERATION_TIMEOUT_SECONDS = 2.5
+WINDOW_ENUMERATION_TIMEOUT_SECONDS = 0.75
+WINDOW_TITLE_TIMEOUT_MS = 50
 
 
 def utc_now() -> str:
@@ -467,6 +473,24 @@ class WindowsBackend(Backend):
         self.user32.keybd_event.restype = None
         self.user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
         self.user32.GetAsyncKeyState.restype = ctypes.c_short
+        self.user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        self.user32.IsWindowVisible.restype = wintypes.BOOL
+        self.user32.IsHungAppWindow.argtypes = [wintypes.HWND]
+        self.user32.IsHungAppWindow.restype = wintypes.BOOL
+        self.user32.GetForegroundWindow.argtypes = []
+        self.user32.GetForegroundWindow.restype = wintypes.HWND
+        self.user32.GetWindowRect.argtypes = [
+            wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        self.user32.GetWindowRect.restype = wintypes.BOOL
+        self.user32.SendMessageTimeoutW.argtypes = [
+            wintypes.HWND, wintypes.UINT, ctypes.c_size_t,
+            ctypes.c_ssize_t, wintypes.UINT, wintypes.UINT,
+            ctypes.POINTER(ctypes.c_size_t)]
+        self.user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+        if hasattr(self.user32, "InternalGetWindowText"):
+            self.user32.InternalGetWindowText.argtypes = [
+                wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            self.user32.InternalGetWindowText.restype = ctypes.c_int
         self.gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
         self.gdi32.CreateCompatibleDC.restype = wintypes.HDC
         self.gdi32.CreateCompatibleBitmap.argtypes = [
@@ -596,13 +620,23 @@ class WindowsBackend(Backend):
             )
             if lines != info.height:
                 raise RuntimeError("screen bitmap readback was incomplete")
-            bgra = bytearray(buffer.raw)
-            rgba = bytearray(len(bgra))
-            rgba[0::4] = bgra[2::4]
-            rgba[1::4] = bgra[1::4]
-            rgba[2::4] = bgra[0::4]
-            rgba[3::4] = b"\xff" * (info.width * info.height)
-            return info, bytes(rgba)
+            # Pillow performs the BGRA to RGBA channel swap in C.
+            # Four Python stride passes over a full desktop added
+            # avoidable capture latency on slower PCs.
+            try:
+                from PIL import Image
+                rgba = Image.frombytes(
+                    "RGBA", (info.width, info.height), buffer.raw,
+                    "raw", "BGRA").tobytes()
+            except Exception:
+                bgra = bytearray(buffer.raw)
+                converted = bytearray(len(bgra))
+                converted[0::4] = bgra[2::4]
+                converted[1::4] = bgra[1::4]
+                converted[2::4] = bgra[0::4]
+                converted[3::4] = b"\xff" * (info.width * info.height)
+                rgba = bytes(converted)
+            return info, rgba
         finally:
             if memory_dc and old_object:
                 self.gdi32.SelectObject(memory_dc, old_object)
@@ -771,37 +805,7 @@ class WindowsBackend(Backend):
             self.user32.keybd_event(self._key_code(key), 0, 0x0002, 0)
 
     def windows(self) -> List[Dict[str, Any]]:
-        ctypes = self.ctypes
-        result: List[Dict[str, Any]] = []
-        enum_proc_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-
-        def callback(hwnd: int, _lparam: int) -> bool:
-            if not self.user32.IsWindowVisible(hwnd):
-                return True
-            length = self.user32.GetWindowTextLengthW(hwnd)
-            if length <= 0:
-                return True
-            buffer = ctypes.create_unicode_buffer(length + 1)
-            self.user32.GetWindowTextW(hwnd, buffer, length + 1)
-            title = buffer.value.strip()
-            if not title:
-                return True
-            rect = self.wintypes.RECT()
-            self.user32.GetWindowRect(hwnd, ctypes.byref(rect))
-            result.append(
-                {
-                    "title": title,
-                    "left": int(rect.left),
-                    "top": int(rect.top),
-                    "right": int(rect.right),
-                    "bottom": int(rect.bottom),
-                    "visible": True,
-                }
-            )
-            return True
-
-        self.user32.EnumWindows(enum_proc_type(callback), 0)
-        return result[:200]
+        return [record for _hwnd, record in self._enumerate_windows()]
 
     def _run_powershell(self, script: str, payload: Dict[str, Any], timeout: float) -> str:
         completed = subprocess.run(
@@ -1077,18 +1081,49 @@ try {
             yield {"event": "silence", "text": "", "time": utc_now()}
 
     def _window_title(self, hwnd: int) -> str:
-        length = self.user32.GetWindowTextLengthW(hwnd)
-        if length <= 0:
+        """Read a caption without letting a hung window block us.
+
+        GetWindowTextW sends WM_GETTEXT to the owning window. One
+        hung application can therefore wedge focus, frame capture
+        and state together. InternalGetWindowText reads the stored
+        caption without that message. The fallback uses
+        SendMessageTimeoutW with abort if hung and a short bound.
+        """
+        if not hwnd:
             return ""
-        buffer = self.ctypes.create_unicode_buffer(length + 1)
-        self.user32.GetWindowTextW(hwnd, buffer, length + 1)
+        try:
+            if self.user32.IsHungAppWindow(hwnd):
+                return ""
+        except Exception:
+            pass
+        buffer = self.ctypes.create_unicode_buffer(512)
+        internal = getattr(self.user32, "InternalGetWindowText", None)
+        if internal is not None:
+            try:
+                copied = int(internal(hwnd, buffer, len(buffer)))
+                if copied > 0:
+                    return buffer.value.strip()
+                return ""
+            except Exception:
+                pass
+        result = self.ctypes.c_size_t(0)
+        # WM_GETTEXT, SMTO_ABORTIFHUNG. The timeout is the hard
+        # bound for this one caption even if the owner never replies.
+        sent = self.user32.SendMessageTimeoutW(
+            hwnd, 0x000D, len(buffer),
+            self.ctypes.cast(buffer, self.ctypes.c_void_p).value or 0,
+            0x0002, WINDOW_TITLE_TIMEOUT_MS,
+            self.ctypes.byref(result))
+        if not sent:
+            return ""
         return buffer.value.strip()
 
-    def _window_record(self, hwnd: int) -> Dict[str, Any]:
+    def _window_record(
+            self, hwnd: int, title: Optional[str] = None) -> Dict[str, Any]:
         rect = self.wintypes.RECT()
         self.user32.GetWindowRect(hwnd, self.ctypes.byref(rect))
         return {
-            "title": self._window_title(hwnd),
+            "title": self._window_title(hwnd) if title is None else title,
             "left": int(rect.left),
             "top": int(rect.top),
             "right": int(rect.right),
@@ -1096,24 +1131,42 @@ try {
             "visible": bool(self.user32.IsWindowVisible(hwnd)),
         }
 
-    def _find_window(self, title: str) -> int:
-        matches: List[int] = []
+    def _enumerate_windows(self) -> List[Tuple[int, Dict[str, Any]]]:
+        result: List[Tuple[int, Dict[str, Any]]] = []
+        deadline = time.monotonic() + WINDOW_ENUMERATION_TIMEOUT_SECONDS
         enum_proc_type = self.ctypes.WINFUNCTYPE(
-            self.ctypes.c_bool, self.ctypes.c_void_p, self.ctypes.c_void_p
-        )
+            self.ctypes.c_bool, self.ctypes.c_void_p, self.ctypes.c_void_p)
 
         def callback(hwnd: int, _lparam: int) -> bool:
-            if self.user32.IsWindowVisible(hwnd):
-                current = self._window_title(hwnd)
-                if title.lower() in current.lower():
-                    matches.append(hwnd)
-            return True
+            if len(result) >= 200 or time.monotonic() >= deadline:
+                return False
+            try:
+                if not self.user32.IsWindowVisible(hwnd):
+                    return True
+                if self.user32.IsHungAppWindow(hwnd):
+                    return True
+                title = self._window_title(hwnd)
+                if title:
+                    result.append((int(hwnd), self._window_record(hwnd, title)))
+            except Exception:
+                return True
+            return len(result) < 200 and time.monotonic() < deadline
 
         self.user32.EnumWindows(enum_proc_type(callback), 0)
+        return result
+
+    def _find_window(self, title: str) -> int:
+        wanted = title.lower()
+        matches = [
+            (hwnd, str(record.get("title", "")))
+            for hwnd, record in self._enumerate_windows()
+            if wanted in str(record.get("title", "")).lower()
+        ]
         if not matches:
             raise ValueError("window not found")
-        exact = [hwnd for hwnd in matches if self._window_title(hwnd).lower() == title.lower()]
-        return exact[0] if exact else matches[0]
+        exact = [hwnd for hwnd, current in matches
+                 if current.lower() == wanted]
+        return exact[0] if exact else matches[0][0]
 
     def active_window(self) -> Dict[str, Any]:
         hwnd = self.user32.GetForegroundWindow()
@@ -1381,13 +1434,16 @@ class PyAutoGuiBackend(WindowsBackend):
 
     def screenshot_rgba(self) -> Tuple[ScreenInfo, bytes]:
         info = self.screen_info()
+        if self._is_windows:
+            # Native BitBlt capture is materially faster than the
+            # PyAutoGUI screenshot path on the qualification PC.
+            # PyAutoGUI still owns visible mouse and keyboard work.
+            return WindowsBackend.screenshot_rgba(self)
         try:
             image = self.pyautogui.screenshot()
             rgba_image = image.convert("RGBA")
             return ScreenInfo(0, 0, rgba_image.width, rgba_image.height), rgba_image.tobytes()
         except Exception:
-            if self._is_windows:
-                raise
             return info, self._xlib_capture_rgba(0, 0, info.width, info.height)
 
     def screenshot_region_rgba(
@@ -1841,6 +1897,11 @@ class BridgeState:
         default_factory=list)
     latest_frame_captured_monotonic_ms: Optional[float] = None
     latest_frame_sequence: int = 0
+    frame_capture_durations_ms: List[float] = field(default_factory=list)
+    frame_intervals_ms: List[float] = field(default_factory=list)
+    last_frame_published_monotonic_ms: Optional[float] = None
+    active_window_cache: Dict[str, Any] = field(default_factory=dict)
+    active_window_cache_monotonic: float = 0.0
     executed_commands: Dict[str, Dict[str, Any]] = field(
         default_factory=dict)
     executed_command_order: List[str] = field(default_factory=list)
@@ -1862,6 +1923,12 @@ class BridgeState:
     cursor_overlay: Any = None
     cursor_overlay_error: str = ""
     lock: threading.RLock = field(default_factory=threading.RLock)
+    # Actions serialize here, never on the state lock. A slow or
+    # hung backend call must not block frame capture, state or stop.
+    action_lock: threading.RLock = field(default_factory=threading.RLock)
+    window_operation_lock: threading.Lock = field(
+        default_factory=threading.Lock)
+    window_operation_thread: Optional[threading.Thread] = None
 
     def audit(self, event: str, details: Dict[str, Any]) -> None:
         if self.audit_path is None:
@@ -1900,7 +1967,8 @@ class BridgeState:
 
     def _note_frame_capture(
             self, captured_monotonic_ms: float,
-            sequence: int = 0) -> None:
+            sequence: int = 0,
+            capture_duration_ms: Optional[float] = None) -> None:
         now_ms = time.monotonic() * 1000.0
         try:
             captured = float(captured_monotonic_ms)
@@ -1914,12 +1982,29 @@ class BridgeState:
                     and captured < \
                     self.latest_frame_captured_monotonic_ms:
                 return
+            previous_published = self.last_frame_published_monotonic_ms
             self.latest_frame_captured_monotonic_ms = captured
+            self.last_frame_published_monotonic_ms = now_ms
             if sequence:
                 self.latest_frame_sequence = int(sequence)
+            if capture_duration_ms is not None:
+                try:
+                    duration = float(capture_duration_ms)
+                except (TypeError, ValueError):
+                    duration = -1.0
+                if math.isfinite(duration) and 0 <= duration <= 60000:
+                    self.frame_capture_durations_ms.append(duration)
+                    del self.frame_capture_durations_ms[:-30]
+            if previous_published is not None:
+                interval = now_ms - previous_published
+                if 0 < interval <= 60000:
+                    self.frame_intervals_ms.append(interval)
+                    del self.frame_intervals_ms[:-30]
             controller = self.published_controller
+            effective_limit = self.effective_frame_age_limit_ms()
         if controller is not None:
             try:
+                controller.frame_age_limit_ms = effective_limit
                 controller.note_frame(
                     captured_monotonic_ms=captured,
                     sequence=int(sequence or 0))
@@ -1938,17 +2023,72 @@ class BridgeState:
             return None
         return {"captured_monotonic_ms": captured}
 
+    def effective_frame_age_limit_ms(self) -> float:
+        """Gate sight by measured capture cadence, not a fixed guess.
+
+        The qualification PC needed about 266 milliseconds for
+        capture plus encode and produced a relay frame about every
+        286 milliseconds, while a persisted 200 millisecond setting
+        refused nearly every action before it could move. The
+        effective limit therefore has a 750 millisecond floor and
+        rises to two and a half measured cadences plus headroom,
+        capped at two seconds. A frozen capture still goes stale.
+        """
+        try:
+            configured = float(self.settings.get("max_frame_age_ms", 750))
+        except (TypeError, ValueError):
+            configured = MIN_FRAME_AGE_LIMIT_MS
+        if not math.isfinite(configured):
+            configured = MIN_FRAME_AGE_LIMIT_MS
+        cadence_samples = [
+            value for value in
+            self.frame_intervals_ms + self.frame_capture_durations_ms
+            if math.isfinite(value) and value > 0]
+        adaptive = MIN_FRAME_AGE_LIMIT_MS
+        if cadence_samples:
+            ordered = sorted(cadence_samples)
+            cadence = ordered[min(
+                len(ordered) - 1, int(len(ordered) * 0.9))]
+            adaptive = min(
+                MAX_ADAPTIVE_FRAME_AGE_LIMIT_MS,
+                max(MIN_FRAME_AGE_LIMIT_MS, cadence * 2.5 + 250.0))
+        return max(MIN_FRAME_AGE_LIMIT_MS, configured, adaptive) \
+            if configured <= MAX_ADAPTIVE_FRAME_AGE_LIMIT_MS else configured
+
     def _require_fresh_frame(self, action_type: str) -> float:
-        age = self.measured_frame_age_ms()
-        limit = float(self.settings.get("max_frame_age_ms", 750))
-        if age is None or age > limit:
-            raise PermissionError(
-                "stale frame refused for %s: measured frame age %s "
-                "exceeds %s milliseconds; fetch a fresh frame first"
-                % (action_type,
-                   "unknown" if age is None else round(age, 1),
-                   round(limit, 1)))
-        return age
+        deadline = time.monotonic() + FRESH_FRAME_WAIT_SECONDS
+        triggered_capture = False
+        while True:
+            age = self.measured_frame_age_ms()
+            limit = self.effective_frame_age_limit_ms()
+            if age is not None and age <= limit:
+                return age
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise PermissionError(
+                    "stale frame refused for %s: measured frame age %s "
+                    "exceeds %s milliseconds; fetch a fresh frame first"
+                    % (action_type,
+                       "unknown" if age is None else round(age, 1),
+                       round(limit, 1)))
+            # Wait for the relay or pump cadence to publish the next
+            # frame. If nothing advances promptly, capture once here
+            # so an action never depends on a separate frame request
+            # arriving at exactly the right millisecond.
+            if not triggered_capture and remaining < \
+                    FRESH_FRAME_WAIT_SECONDS - 0.35:
+                triggered_capture = True
+                try:
+                    self.frame(
+                        max_width=int(self.settings.get(
+                            "stream_width", 1280)),
+                        image_format="jpeg",
+                        quality=int(self.settings.get(
+                            "stream_quality", 62)))
+                    continue
+                except Exception:
+                    pass
+            time.sleep(min(0.01, remaining))
 
     def _executed_commands_path(self) -> Optional[Path]:
         if self.audit_path is not None:
@@ -3147,9 +3287,13 @@ class BridgeState:
             merged["observation_enabled"] = bool(
                 merged.get("observation_enabled", False))
             max_frame_age = float(merged.get("max_frame_age_ms", 750))
-            if max_frame_age < 100 or max_frame_age > 5000:
-                raise ValueError("max frame age must be from 100 to 5000 milliseconds")
-            merged["max_frame_age_ms"] = max_frame_age
+            if max_frame_age > 5000:
+                raise ValueError("max frame age must be no more than 5000 milliseconds")
+            # Persisted values below the floor came from a gate
+            # shorter than real capture cadence on slower PCs.
+            # Migrate them instead of refusing every action.
+            merged["max_frame_age_ms"] = max(
+                MIN_FRAME_AGE_LIMIT_MS, max_frame_age)
             microphone_source = str(
                 merged.get("microphone_source", "browser")).lower()
             if microphone_source not in ("browser", "sounddevice", "auto"):
@@ -3417,11 +3561,10 @@ class BridgeState:
         info = self.backend.screen_info()
         if not info.contains(x, y):
             raise ValueError("overlay position is outside the screen")
-        with self.lock:
-            self.require_scope(("view", "voice", "control", "full"))
-            self.backend.show_overlay(text, x, y, seconds)
-            self.audit("overlay", {"chars": len(text), "x": x, "y": y, "seconds": seconds})
-            return {"ok": True, "chars": len(text), "x": x, "y": y, "seconds": seconds}
+        self.require_scope(("view", "voice", "control", "full"))
+        self.backend.show_overlay(text, x, y, seconds)
+        self.audit("overlay", {"chars": len(text), "x": x, "y": y, "seconds": seconds})
+        return {"ok": True, "chars": len(text), "x": x, "y": y, "seconds": seconds}
 
     def status(self) -> Dict[str, Any]:
         armed = self.refresh_armed()
@@ -3440,6 +3583,12 @@ class BridgeState:
             "measured_frame_age_ms": (
                 round(self.measured_frame_age_ms(), 1)
                 if self.measured_frame_age_ms() is not None else None),
+            "effective_frame_age_limit_ms": round(
+                self.effective_frame_age_limit_ms(), 1),
+            "frame_capture_cadence_ms": (
+                round(sorted(self.frame_intervals_ms)[
+                    len(self.frame_intervals_ms) // 2], 1)
+                if self.frame_intervals_ms else None),
             "executed_command_records": len(self.executed_commands),
             "screen": info.as_dict(),
             "cursor": {"x": cursor[0], "y": cursor[1]},
@@ -3448,7 +3597,7 @@ class BridgeState:
             "takeover_guard": self.takeover_guard,
             "privacy_zones": len(self.privacy_zones),
             "blocked_window_terms": len(self.blocked_window_terms),
-            "active_window": self.backend.active_window(),
+            "active_window": self._active_window_cached(),
             "settings": dict(self.settings),
             "monitors": self.backend.monitors(),
             "frame_pump_running": self.frame_pump_running,
@@ -3528,7 +3677,7 @@ class BridgeState:
                 executor=self._concurrent_executor,
                 screen_source=self._concurrent_screen_source,
                 mode=mode,
-                max_frame_age_ms=float(self.settings.get("max_frame_age_ms", 750)),
+                max_frame_age_ms=self.effective_frame_age_limit_ms(),
                 state_path=(self.audit_path.parent / "concurrent_state.json") if self.audit_path else None,
             )
             self.concurrent_controller = ConcurrentController(runtime)
@@ -3657,7 +3806,7 @@ class BridgeState:
                 state_path,
                 executor=self._published_executor,
                 observer=self._published_observer,
-                frame_age_limit_ms=float(self.settings.get("max_frame_age_ms", 750)),
+                frame_age_limit_ms=self.effective_frame_age_limit_ms(),
                 frame_age_source=self._frame_age_source,
             )
             if self.latest_frame_captured_monotonic_ms is not None:
@@ -3668,8 +3817,8 @@ class BridgeState:
         else:
             self.published_controller.frame_age_source = \
                 self._frame_age_source
-            self.published_controller.frame_age_limit_ms = float(
-                self.settings.get("max_frame_age_ms", 750))
+            self.published_controller.frame_age_limit_ms = \
+                self.effective_frame_age_limit_ms()
         return self.published_controller
 
     def _sync_published_arm(self, controller: Any) -> None:
@@ -4235,6 +4384,20 @@ class BridgeState:
                 return {"ok": True, "changed": False, "metadata": metadata}
             time.sleep(min(interval, max(0, deadline - time.time())))
 
+    def _active_window_cached(self) -> Dict[str, Any]:
+        now = time.monotonic()
+        with self.lock:
+            if now - self.active_window_cache_monotonic < 1.0:
+                return dict(self.active_window_cache)
+        try:
+            active = dict(self.backend.active_window() or {})
+        except Exception:
+            active = {}
+        with self.lock:
+            self.active_window_cache = dict(active)
+            self.active_window_cache_monotonic = now
+        return active
+
     def frame(
         self,
         max_width: int = 1600,
@@ -4256,7 +4419,10 @@ class BridgeState:
                 self.stream_stats["last_frame_age_ms"] = metadata["age_ms"]
                 self._note_frame_capture(
                     float(metadata.get("captured_monotonic_ms") or 0),
-                    sequence=int(metadata.get("sequence") or 0))
+                    sequence=int(metadata.get("sequence") or 0),
+                    capture_duration_ms=float(
+                        metadata.get("capture_ms") or 0)
+                    + float(metadata.get("encode_ms") or 0))
                 return self.frame_cache_image, metadata
         capture_started = time.time()
         capture_started_monotonic_ms = time.monotonic() * 1000.0
@@ -4317,6 +4483,8 @@ class BridgeState:
             png = encode_png_rgba(width, height, resized)
             actual_format = "png"
         encode_ms = round((time.time() - encode_started) * 1000, 2)
+        capture_completed = time.time()
+        capture_completed_monotonic_ms = time.monotonic() * 1000.0
         digest = hashlib.sha256(png).hexdigest()
         with self.lock:
             self.frame_count += 1
@@ -4337,7 +4505,8 @@ class BridgeState:
         metadata = {
             "frame": count,
             "sequence": count,
-            "age_ms": round((time.time() - capture_started) * 1000, 2),
+            "age_ms": round(
+                (time.time() - capture_completed) * 1000, 2),
             "phase": phase,
             "action_id": phase_action,
             "encoder": "software",
@@ -4356,8 +4525,12 @@ class BridgeState:
             "bytes": len(png),
             "capture_ms": capture_ms,
             "encode_ms": encode_ms,
-            "captured_at_epoch": capture_started,
-            "captured_monotonic_ms": capture_started_monotonic_ms,
+            "captured_at_epoch": capture_completed,
+            "captured_monotonic_ms": capture_completed_monotonic_ms,
+            "capture_started_at_epoch": capture_started,
+            "capture_started_monotonic_ms": capture_started_monotonic_ms,
+            "capture_completed_at_epoch": capture_completed,
+            "capture_completed_monotonic_ms": capture_completed_monotonic_ms,
         }
         metadata["cache_hit"] = False
         metadata["cache_age_ms"] = 0
@@ -4371,19 +4544,21 @@ class BridgeState:
             self.stream_stats["last_capture_ms"] = capture_ms
             self.stream_stats["last_encode_ms"] = encode_ms
             self.stream_stats["last_frame_age_ms"] = round(
-                (time.time() - capture_started) * 1000, 2
+                (time.time() - capture_completed) * 1000, 2
             )
         self._note_frame_capture(
-            capture_started_monotonic_ms, sequence=count)
+            capture_completed_monotonic_ms, sequence=count,
+            capture_duration_ms=capture_ms + encode_ms)
         return png, metadata
 
     def latest_frame(self, since: int = 0) -> Tuple[bytes, Dict[str, Any]]:
         with self.lock:
-            if not self.latest_frame_png:
-                return self.frame(max_width=1280)
-            metadata = dict(self.latest_frame_metadata)
-            metadata["newer_than_since"] = int(metadata.get("frame", 0)) > since
-            return self.latest_frame_png, metadata
+            if self.latest_frame_png:
+                metadata = dict(self.latest_frame_metadata)
+                metadata["newer_than_since"] = \
+                    int(metadata.get("frame", 0)) > since
+                return self.latest_frame_png, metadata
+        return self.frame(max_width=1280)
 
     def start_frame_pump(self) -> Dict[str, Any]:
         self.require_observation()
@@ -4866,6 +5041,44 @@ class BridgeState:
             "accuracy_mode": self.settings.get("accuracy_mode", "maximum"),
         }
 
+    def _run_window_operation(self, operation, label: str) -> Dict[str, Any]:
+        """Run focus or window work with a hard caller bound.
+
+        The backend call runs on a daemon thread and only one such
+        operation may be outstanding. If a hung application keeps
+        that thread busy, this action times out, later window work
+        fails fast, and mouse, frame, state and stop paths remain
+        free because none of them wait on the stuck thread.
+        """
+        if not self.window_operation_lock.acquire(blocking=False):
+            raise TimeoutError(
+                "window operation timed out earlier and is still "
+                "blocked by a hung window")
+        outcome: Dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                outcome["result"] = operation()
+            except BaseException as exc:  # delivered to the caller
+                outcome["error"] = exc
+            finally:
+                self.window_operation_lock.release()
+
+        thread = threading.Thread(
+            target=run, name="phoenixwindowoperation", daemon=True)
+        self.window_operation_thread = thread
+        thread.start()
+        thread.join(WINDOW_OPERATION_TIMEOUT_SECONDS)
+        if thread.is_alive():
+            raise TimeoutError(
+                "%s timed out after %s seconds; the engine remains "
+                "responsive and no state lock is held"
+                % (label, WINDOW_OPERATION_TIMEOUT_SECONDS))
+        if "error" in outcome:
+            raise outcome["error"]
+        result = outcome.get("result")
+        return dict(result) if isinstance(result, dict) else {}
+
     def perform(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Guarded direct action entry for every execution path.
 
@@ -5016,7 +5229,7 @@ class BridgeState:
         action_started = time.time()
         if self.visual_engine is not None:
             self.visual_engine.mark_action(action_type or "action")
-        with self.lock:
+        with self.action_lock:
             self._require_armed()
             now = time.time()
             if now - self.last_action_at < 0.01:
@@ -5144,7 +5357,9 @@ class BridgeState:
                 title = str(payload.get("title", "")).strip()
                 if not title:
                     raise ValueError("focus_window needs a title")
-                window = self.backend.focus_window(title)
+                window = self._run_window_operation(
+                    lambda: self.backend.focus_window(title),
+                    "focus_window")
                 audit_details.update({"title": str(window.get("title", ""))[:160]})
             elif action_type == "window":
                 title = str(payload.get("title", "")).strip()
@@ -5153,7 +5368,10 @@ class BridgeState:
                     raise ValueError("window action needs a title")
                 if window_action == "close" and risk != "high":
                     raise PermissionError("closing a window is a high risk action")
-                window = self.backend.window_action(title, window_action)
+                window = self._run_window_operation(
+                    lambda: self.backend.window_action(
+                        title, window_action),
+                    "window action")
                 audit_details.update(
                     {
                         "title": str(window.get("title", ""))[:160],

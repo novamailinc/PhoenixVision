@@ -1,3 +1,7 @@
+## Version 5.0.11 stale frame gate and focus hang fix
+
+Frame sight adapts to measured capture cadence, persisted low gate values migrate to a 750 millisecond floor, and an action arriving between frames waits or captures fresh sight instead of refusing at once. A frozen capture still refuses after a bounded wait. Window titles and enumeration are time bounded, hung windows are skipped, focus runs as one timed operation, and actions serialize away from the state lock so frame, state and stop remain responsive. Windows capture uses native BitBlt with fast channel conversion. Detail in [RELEASE_NOTES_5_0_11.md](RELEASE_NOTES_5_0_11.md).
+
 ## Version 5.0.10 WhatsApp tasks, mouse guard fix
 
 Zenas gives tasks to Phoenix on WhatsApp. Phoenix works the PC screen, mouse, keyboard and swarm through the relay and replies on WhatsApp. PC voice and the voice link are optional only and never required. The mouse guard now syncs to the real cursor before the first Phoenix action, so setup mouse movement after startup full takeover cannot disarm the session. External movement after Phoenix has acted still disarms. Detail in [RELEASE_NOTES_5_0_10.md](RELEASE_NOTES_5_0_10.md).

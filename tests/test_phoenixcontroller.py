@@ -122,7 +122,7 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(failed["ok"])
 
     def test_version(self):
-        self.assertEqual(pc.VERSION, "5.0.10")
+        self.assertEqual(pc.VERSION, "5.0.11")
 
     def test_bounded_queue_and_idempotent_schedule(self):
         controller = pc.PersistentController(
@@ -279,13 +279,13 @@ class BridgeControllerIntegrationTests(unittest.TestCase):
     def test_controller_http_flow_and_tray(self):
         status, health = self.call("GET", "/health")
         self.assertEqual(status, 200)
-        self.assertEqual(health["version"], "5.0.10")
+        self.assertEqual(health["version"], "5.0.11")
         status, refused = self.call("POST", "/controller/action", {"name": "Click", "kind": "click", "payload": {"x": 10, "y": 10}})
         self.assertEqual(status, 403)
         status, armed = self.call("POST", "/arm", {"minutes": 5, "reason": "test", "scope": "full", "full_takeover": True})
         self.assertEqual(status, 200)
         self.assertTrue(armed["published_controller"]["health"]["armed"])
-        self.assertEqual(armed["version"], "5.0.10")
+        self.assertEqual(armed["version"], "5.0.11")
         status, heard = self.call("POST", "/controller/instruction", {"text": "Move to Continue and click it"})
         self.assertEqual(status, 200)
         self.assertTrue(heard["ok"])
@@ -357,15 +357,35 @@ class BridgeControllerIntegrationTests(unittest.TestCase):
             {"type": "click", "x": 10, "y": 10, "frame_age_ms": 1})
         self.assertEqual(status, 403)
         self.assertIn("guide mode never executes", held["error"])
-        # Local mode change to drive, then stale measured sight
-        # refuses even when the caller claims a fresh frame.
+        # Local mode change to drive. Caller claimed age is ignored.
+        # Stale measured sight triggers fresh capture before action,
+        # so a slow capture cadence cannot refuse every command.
         self.state.update_settings({"audio_mode": "drive"})
         import time as _time
         self.state.latest_frame_captured_monotonic_ms = (
             _time.monotonic() * 1000.0 - 6000)
-        status, stale = self.call(
+        status, recovered = self.call(
             "POST", "/action",
             {"type": "click", "x": 10, "y": 10, "frame_age_ms": 1})
+        self.assertEqual(status, 200, recovered)
+        self.assertLess(
+            self.state.measured_frame_age_ms(),
+            self.state.effective_frame_age_limit_ms())
+        # Frozen capture still refuses after the bounded wait.
+        self.state.latest_frame_captured_monotonic_ms = (
+            _time.monotonic() * 1000.0 - 6000)
+        original_screenshot = self.state.backend.screenshot_rgba
+
+        def frozen_capture():
+            raise RuntimeError("capture frozen")
+
+        self.state.backend.screenshot_rgba = frozen_capture
+        try:
+            status, stale = self.call(
+                "POST", "/action",
+                {"type": "click", "x": 10, "y": 10, "frame_age_ms": 1})
+        finally:
+            self.state.backend.screenshot_rgba = original_screenshot
         self.assertEqual(status, 403)
         self.assertIn("stale frame refused", stale["error"])
         # Fresh measured sight executes once. The same command id

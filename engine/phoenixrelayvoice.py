@@ -43,7 +43,7 @@ def _get_json(url: str, token: str) -> Dict[str, Any]:
             "Authorization": "Bearer " + token,
             "Accept-Encoding": "gzip",
             "Connection": "close",
-            "User-Agent": "Mozilla/5.0 PhoenixVision/5.0.10"})
+            "User-Agent": "Mozilla/5.0 PhoenixVision/5.0.11"})
         try:
             with urllib.request.urlopen(request, timeout=20) as reply:
                 return _read_json(reply)
@@ -61,7 +61,7 @@ def _post_json(url: str, payload: Dict[str, Any],
                  "Content-Type": "application/json",
                  "Accept-Encoding": "gzip",
                  "Connection": "close",
-                 "User-Agent": "Mozilla/5.0 PhoenixVision/5.0.10"})
+                 "User-Agent": "Mozilla/5.0 PhoenixVision/5.0.11"})
     with urllib.request.urlopen(request, timeout=20) as reply:
         return _read_json(reply)
 
