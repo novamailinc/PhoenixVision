@@ -1,0 +1,14 @@
+{
+  "transcript": "Hello Phoenix I want you to type everything you know about me into your part and I need instant results I mean instant resort everything you know about me doing navigation test or true I need a video proof with immediate effect",
+  "observation_id": "9e2c485d54884d42bb9cb99613bd42f3",
+  "frame_age_ms": 84.533,
+  "decision_delay_seconds": 195.979,
+  "actions": ["click", "click", "click", "type_text", "move"],
+  "first_click_verified": true,
+  "proof_button_cursor_verified": true,
+  "proof_button_cursor": {"x": 260, "y": 245},
+  "target_click_count_before": 1,
+  "target_click_count_after": 1,
+  "typing_visible_in_screenshot": false,
+  "verdict": "partial. Decision acted and cursor reached proof button, but keyboard window covered button so target count did not rise and typed summary did not land visibly."
+}

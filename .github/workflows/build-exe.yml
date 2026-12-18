@@ -85,7 +85,7 @@ jobs:
         shell: pwsh
         run: |
           Remove-Item dist, build -Recurse -Force -ErrorAction SilentlyContinue
-          pyinstaller --onefile --name PhoenixVision --collect-all playwright --collect-all pyautogui --hidden-import PIL --hidden-import websockets --collect-all numpy --collect-all sounddevice --hidden-import phoenix_console --hidden-import phoenixvision --hidden-import phoenixsession --hidden-import agent --add-data "engine;engine" --add-data "cloudflare;cloudflare" phoenix_vision_app.py
+          pyinstaller --onefile --name PhoenixVision --collect-all playwright --collect-all pyautogui --hidden-import PIL --hidden-import websockets --collect-all numpy --collect-all sounddevice --hidden-import phoenix_console --hidden-import phoenixvision --hidden-import phoenixsession --hidden-import phoenixhost --hidden-import phoenixrelayvoice --hidden-import phoenixswarm --hidden-import phoenixcursor --hidden-import agent --add-data "engine;engine" --add-data "cloudflare;cloudflare" phoenix_vision_app.py
           if (-not (Test-Path .\dist\PhoenixVision.exe)) { throw 'PhoenixVision.exe was not built' }
           Get-Item .\dist\PhoenixVision.exe | Format-List Name, Length, LastWriteTime
       - name: Smoke test EXE localhost
@@ -192,10 +192,12 @@ jobs:
           tag_name: v${{ needs.preflight.outputs.version }}
           name: Phoenix Vision ${{ needs.preflight.outputs.version }}
           body: |
-            Phoenix Vision ${{ needs.preflight.outputs.version }} holds a direct persistent Phoenix streaming session.
-            Frame, audio, transcript, decision, action and verification lanes stay live on one connection with reconnect, resume and heartbeat, so a wake command executes without a chat turn in between. Arm authority stays local and guide and dry run hold mutating work.
+            Phoenix Vision ${{ needs.preflight.outputs.version }} puts real Phoenix reasoning inside the direct persistent streaming session.
+            Frame, audio, transcript, decision, action and verification lanes stay live on one connection with reconnect, resume and heartbeat. Live phone voice returns through the relay bridge and wake works anywhere in the sentence.
+            Seven swarm agents stand in reserve under main Phoenix, each with its reserved cursor colour, exact Phoenix arrow, and its own isolated environment working a different program in parallel.
+            Phoenix Vision starts in full access full takeover by default. Emergency stop, voice stop and disarm end control for the live session.
             Windows PhoenixVision.exe and Linux phoenix-vision DEB both built fresh and smoke tested in Actions.
-            Download only the file for your computer. It starts disarmed.
+            Download only the file for your computer.
           files: |
             artifacts/PhoenixVision-windows-${{ needs.preflight.outputs.version }}/PhoenixVision.exe
             artifacts/PhoenixVision-linux-${{ needs.preflight.outputs.version }}/phoenix-vision_${{ needs.preflight.outputs.version }}_amd64.deb

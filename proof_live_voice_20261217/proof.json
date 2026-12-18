@@ -1,0 +1,120 @@
+{
+  "started_epoch": 1797579705.0847638,
+  "actions": [
+    {
+      "name": "move_left",
+      "elapsed_ms": 139.03,
+      "result": {
+        "ok": true,
+        "action": {
+          "type": "move",
+          "risk": "normal",
+          "x": 120,
+          "y": 245,
+          "path_points": 10,
+          "elapsed_ms": 35.91
+        },
+        "elapsed_ms": 35.91,
+        "action_count": 3,
+        "cursor": {
+          "x": 120,
+          "y": 245
+        },
+        "measured_frame_age_ms": 596.9
+      }
+    },
+    {
+      "name": "move_right",
+      "elapsed_ms": 213.43,
+      "result": {
+        "ok": true,
+        "action": {
+          "type": "move",
+          "risk": "normal",
+          "x": 1100,
+          "y": 245,
+          "path_points": 10,
+          "elapsed_ms": 53.23
+        },
+        "elapsed_ms": 53.23,
+        "action_count": 4,
+        "cursor": {
+          "x": 1100,
+          "y": 245
+        },
+        "measured_frame_age_ms": 6.1
+      }
+    },
+    {
+      "name": "move_down",
+      "elapsed_ms": 41.563,
+      "result": {
+        "ok": true,
+        "action": {
+          "type": "move",
+          "risk": "normal",
+          "x": 1100,
+          "y": 650,
+          "path_points": 8,
+          "elapsed_ms": 17.47
+        },
+        "elapsed_ms": 17.47,
+        "action_count": 5,
+        "cursor": {
+          "x": 1100,
+          "y": 650
+        },
+        "measured_frame_age_ms": 482.2
+      }
+    },
+    {
+      "name": "move_right_corner",
+      "elapsed_ms": 121.851,
+      "result": {
+        "ok": true,
+        "action": {
+          "type": "move",
+          "risk": "normal",
+          "x": 1240,
+          "y": 760,
+          "path_points": 4,
+          "elapsed_ms": 29.88
+        },
+        "elapsed_ms": 29.88,
+        "action_count": 6,
+        "cursor": {
+          "x": 1240,
+          "y": 760
+        },
+        "measured_frame_age_ms": 454.3
+      }
+    },
+    {
+      "name": "click_proof",
+      "elapsed_ms": 177.123,
+      "result": {
+        "ok": true,
+        "action": {
+          "type": "click",
+          "risk": "normal",
+          "x": 260,
+          "y": 245,
+          "button": "left",
+          "count": 1,
+          "elapsed_ms": 111.87
+        },
+        "elapsed_ms": 111.87,
+        "action_count": 7,
+        "cursor": {
+          "x": 260,
+          "y": 245
+        },
+        "measured_frame_age_ms": 292.0
+      }
+    }
+  ],
+  "typed_chars": 1200,
+  "typing_seconds": 8.443639755249023,
+  "chars_per_second": 142.11880596327134,
+  "target_events": "{\"clicks\": 1}\n"
+}

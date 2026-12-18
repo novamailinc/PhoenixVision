@@ -1,0 +1,63 @@
+{
+  "workers": 7,
+  "reserve_before": 7,
+  "reserve_after": 7,
+  "parallel_tasks_done": 7,
+  "displays": [
+    ":120",
+    ":122",
+    ":123",
+    ":124",
+    ":125",
+    ":126",
+    ":127"
+  ],
+  "clipboards_distinct": 7,
+  "cursor_colors": {
+    "delta": "indigo",
+    "atlas": "blue",
+    "glint": "gold",
+    "ember": "green",
+    "flare": "violet",
+    "beacon": "red",
+    "comet": "orange"
+  },
+  "rounds_per_worker": 12,
+  "user_cursor_before": [
+    321,
+    234
+  ],
+  "user_cursor_after": [
+    321,
+    234
+  ],
+  "user_cursor_untouched": true,
+  "elapsed_seconds": 89.143,
+  "video_frames": 2512,
+  "recording_seconds": 87.955,
+  "video_fps_measured": 28.684,
+  "frame_interval_ms_median": 33.286,
+  "frame_interval_ms_p95": 66.404,
+  "frame_interval_ms_max": 176.474,
+  "cursor_jump_steady_px_per_frame_max": 40.31,
+  "cursor_jump_steady_px_per_frame_p99": 33.54,
+  "cursor_jump_px_per_frame_max": 50.8,
+  "cursor_jump_px_per_frame_p99": 33.14,
+  "cursor_jump_px_per_frame_mean_moving": 7.16,
+  "previous_video_fps": 0.9484,
+  "overlay_bench": {
+    "failed": false,
+    "last_error": "",
+    "frames": 293,
+    "running": true,
+    "stopped": false,
+    "windows": 7,
+    "target_fps": 60.0,
+    "fps_measured": 60.0,
+    "frame_ms_last": 1.221,
+    "frame_ms_avg": 1.473
+  },
+  "windows_proven": false,
+  "windows_reason": "Windows PC qualification pending",
+  "video_duration_seconds": 83.733
+}

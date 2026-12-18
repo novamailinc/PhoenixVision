@@ -18,6 +18,7 @@ import json
 import math
 import os
 import random
+import re
 import secrets
 import struct
 import subprocess
@@ -59,7 +60,7 @@ except Exception:  # pragma: no cover
     DirectTransportServer = None  # type: ignore
 
 
-VERSION = "5.0.8"
+VERSION = "5.0.9"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 20000
 MAX_BATCH_ACTIONS = 50
@@ -1750,6 +1751,7 @@ class BridgeState:
     armed_reason: str = ""
     armed_scope: str = "none"
     full_takeover: bool = False
+    startup_default_active: bool = False
     last_action_at: float = 0.0
     action_count: int = 0
     frame_count: int = 0
@@ -1772,11 +1774,12 @@ class BridgeState:
             "stream_quality": 62,
             "stream_delta": True,
             "voice_chunk_seconds": 2.5,
-            "full_takeover": False,
+            "full_takeover": True,
+            "startup_full_takeover": True,
             "accuracy_mode": "maximum",
             "context_width": 960,
             "prefer_hardware_encoder": False,
-            "audio_mode": "guide",
+            "audio_mode": "full_takeover",
             "require_wake": False,
             "observation_enabled": False,
             "max_frame_age_ms": 750,
@@ -1852,6 +1855,7 @@ class BridgeState:
     settings_path: Optional[Path] = None
     privacy_path: Optional[Path] = None
     isolation_envs: Dict[str, Any] = field(default_factory=dict)
+    swarm: Any = None
     speaker_thread: Optional[threading.Thread] = None
     speaker_error: str = ""
     cursor_overlay: Any = None
@@ -2054,6 +2058,27 @@ class BridgeState:
                 self.audit("disarmed", {"reason": "session expired"})
             return self.armed
 
+    def arm_startup_default(self) -> Dict[str, Any]:
+        """Start in full access full takeover by owner default.
+
+        Emergency stop and disarm still end control for the live
+        session. A present stop file blocks startup arming until
+        the owner removes it on the computer.
+        """
+        if not self.settings.get("startup_full_takeover", True):
+            self.audit("startup_disarmed", {"reason": "startup full takeover off"})
+            return self.status()
+        if self.stop_path is not None and self.stop_path.exists():
+            self.audit("startup_disarmed", {"reason": "stop file present"})
+            return self.status()
+        self.startup_default_active = True
+        return self.arm(
+            MAX_ARM_MINUTES,
+            "Phoenix Vision default full access full takeover",
+            scope="full",
+            full_takeover=True,
+        )
+
     def arm(self, minutes: float, reason: str, scope: str = "control", full_takeover: bool = False) -> Dict[str, Any]:
         if minutes <= 0 or minutes > MAX_ARM_MINUTES:
             raise ValueError("minutes must be greater than zero and no more than 120")
@@ -2101,6 +2126,7 @@ class BridgeState:
 
     def disarm(self, reason: str) -> Dict[str, Any]:
         with self.lock:
+            self.startup_default_active = False
             was_armed = self.armed
             self.armed = False
             self.armed_until = 0.0
@@ -2123,6 +2149,19 @@ class BridgeState:
             if self.audio_engine is not None:
                 self.audio_engine.buffer.drain(limit=10000)
                 self.audio_engine.playback.flush("disarmed")
+            # Kill all reaches every worker, while disarmed, with
+            # no rearm needed first.
+            if self.swarm is not None and not self.swarm.stopped:
+                try:
+                    self.swarm.emergency_stop()
+                except Exception:
+                    pass
+            for env in list(self.isolation_envs.values()):
+                try:
+                    env.stop()
+                except Exception:
+                    pass
+            self.isolation_envs.clear()
             return self.status()
 
     def require_scope(self, allowed: Sequence[str]) -> None:
@@ -2190,7 +2229,7 @@ class BridgeState:
         if self.settings.get("voice_muted"):
             raise PermissionError("microphone listening is muted")
         stop_phrases = {"stop phoenix", "phoenix stop", "pause phoenix", "cancel phoenix"}
-        wake_phrases = ("phoenix", "hey phoenix", "ok phoenix")
+        wake_pattern = r"(?<![a-z0-9])phoenix(?![a-z0-9])"
         awake = not require_wake
         chunk = float(self.settings.get("voice_chunk_seconds", 2.5))
         for event in self.backend.listen_events(seconds, chunk):
@@ -2204,7 +2243,7 @@ class BridgeState:
                 yield {**event, "event": "stop", "disarmed": True}
                 break
             if not awake:
-                if any(lowered.startswith(phrase) for phrase in wake_phrases):
+                if re.search(wake_pattern, lowered) is not None:
                     awake = True
                     yield {**event, "wake": True}
                 else:
@@ -2436,7 +2475,7 @@ class BridgeState:
 
     def _append_transcript_event(
             self, kind: str, text: str, device_label: str,
-            now: float) -> Optional[Dict[str, Any]]:
+            now: float, source: str = "browser_speech_recognition") -> Optional[Dict[str, Any]]:
         """Append one distinct partial or final event and persist it.
 
         An identical repeat of the last event is a recognition restart
@@ -2464,7 +2503,7 @@ class BridgeState:
                 "partial": kind == "partial",
                 "text": text,
                 "epoch": now,
-                "source": "browser_speech_recognition",
+                "source": source if source in ("browser_speech_recognition", "phone_speech_recognition") else "browser_speech_recognition",
                 "device_label": device_label[:300],
                 "utterance_id": self.transcript_current_utterance,
                 "decision": {"status": "queued"},
@@ -2737,7 +2776,7 @@ class BridgeState:
                 queued = self._append_transcript_event(
                     kind, text,
                     device_label or str(state.get("device_label", "")),
-                    now)
+                    now, source=str(payload.get("source", "")))
                 if queued is None:
                     continue
                 queued_events.append(queued)
@@ -3031,6 +3070,7 @@ class BridgeState:
                 "stream_delta",
                 "voice_chunk_seconds",
                 "full_takeover",
+                "startup_full_takeover",
                 "accuracy_mode",
                 "context_width",
                 "prefer_hardware_encoder",
@@ -3068,7 +3108,9 @@ class BridgeState:
             if voice_chunk < 0.8 or voice_chunk > 8:
                 raise ValueError("voice chunk seconds must be from 0.8 to 8")
             merged["voice_chunk_seconds"] = voice_chunk
-            merged["full_takeover"] = bool(merged.get("full_takeover", False))
+            merged["full_takeover"] = bool(merged.get("full_takeover", True))
+            merged["startup_full_takeover"] = bool(
+                merged.get("startup_full_takeover", True))
             accuracy_mode = str(merged.get("accuracy_mode", "maximum")).lower()
             if accuracy_mode not in ("fast", "balanced", "maximum"):
                 raise ValueError("accuracy mode must be fast, balanced, or maximum")
@@ -3078,7 +3120,7 @@ class BridgeState:
                 raise ValueError("context width must be from 320 to 1920")
             merged["context_width"] = context_width
             merged["prefer_hardware_encoder"] = bool(merged.get("prefer_hardware_encoder", False))
-            audio_mode = str(merged.get("audio_mode", "guide")).lower()
+            audio_mode = str(merged.get("audio_mode", "full_takeover")).lower()
             audio_mode = {"dry": "dry_run", "full": "full_takeover"}.get(
                 audio_mode, audio_mode)
             if audio_mode not in ("dry_run", "guide", "background", "drive", "full_takeover"):
@@ -3091,7 +3133,9 @@ class BridgeState:
             if audio_mode != "full_takeover":
                 self.full_takeover = False
                 merged["full_takeover"] = False
+                merged["startup_full_takeover"] = False
             else:
+                merged["startup_full_takeover"] = True
                 merged["full_takeover"] = bool(
                     self.full_takeover and self.refresh_armed()
                     and self.armed_scope == "full")
@@ -4064,6 +4108,42 @@ class BridgeState:
             del self.isolation_envs[agent_id]
             return {"ok": True, "stopped": agent_id}
         raise ValueError("unknown isolation action")
+
+
+    def swarm_start(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.require_scope(("full",))
+        if self.swarm is not None and not self.swarm.stopped:
+            return {"ok": True, "existing": True,
+                    "state": self.swarm.state()}
+        from phoenixswarm import PhoenixSwarm
+        data_root = str(payload.get("data_root") or (
+            (self.settings_path.parent / "swarm")
+            if self.settings_path else Path.cwd() / "swarm"))
+        size = payload.get("size", 7)
+        if isinstance(size, bool) or not isinstance(size, int):
+            raise ValueError("swarm size must be a whole number")
+        self.swarm = PhoenixSwarm(
+            data_root, size=size,
+            applications=list(payload.get("applications")
+                              or ["python3"]),
+            network=str(payload.get("network", "deny")))
+        return {"ok": True, "state": self.swarm.start()}
+
+    def swarm_state(self) -> Dict[str, Any]:
+        self.require_scope(("full",))
+        if self.swarm is None:
+            from phoenixswarm import windows_swarm_plan
+            return {"ok": True, "running": False,
+                    "windows": windows_swarm_plan(7)}
+        return {"ok": True, "running": not self.swarm.stopped,
+                "state": self.swarm.state()}
+
+    def swarm_stop(self) -> Dict[str, Any]:
+        self.require_scope(("full",))
+        if self.swarm is None:
+            return {"ok": True, "running": False}
+        state = self.swarm.emergency_stop()
+        return {"ok": True, "running": False, "state": state}
 
     def plan_cancel(self, reason: str = "manual cancel") -> Dict[str, Any]:
         self.require_scope(("voice", "control", "full"))
@@ -6018,6 +6098,12 @@ def make_handler(state: BridgeState) -> type[BaseHTTPRequestHandler]:
                     result = state.isolation_command("windows", payload)
                 elif parsed.path == "/isolation/stop":
                     result = state.isolation_command("stop", payload)
+                elif parsed.path == "/swarm/start":
+                    result = state.swarm_start(payload)
+                elif parsed.path == "/swarm/state":
+                    result = state.swarm_state()
+                elif parsed.path == "/swarm/stop":
+                    result = state.swarm_stop()
                 elif parsed.path == "/clear_overlay":
                     state.backend.clear_overlay()
                     result = {"ok": True, "cleared": True}
@@ -6136,6 +6222,7 @@ def serve(args: argparse.Namespace) -> int:
             state.set_privacy(
                 privacy.get("zones", []), privacy.get("blocked_window_terms", [])
             )
+    startup_status = state.arm_startup_default()
     if args.pid_file:
         pid_path = Path(args.pid_file).expanduser()
         pid_path.parent.mkdir(parents=True, exist_ok=True)
@@ -6157,7 +6244,9 @@ def serve(args: argparse.Namespace) -> int:
                     "backend": backend.name,
                     "host": host,
                     "port": args.port,
-                    "armed": False,
+                    "armed": bool(startup_status.get("armed")),
+                    "armed_scope": startup_status.get("armed_scope", "none"),
+                    "full_takeover": bool(startup_status.get("full_takeover")),
                 }
             ),
             flush=True,
@@ -6179,6 +6268,8 @@ def serve(args: argparse.Namespace) -> int:
         while True:
             time.sleep(0.25)
             state.refresh_armed()
+            if state.startup_default_active and not state.armed:
+                state.arm_startup_default()
             if backend.emergency_stop_pressed() and state.armed:
                 state.disarm("emergency keyboard stop")
     except KeyboardInterrupt:

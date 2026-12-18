@@ -24,6 +24,31 @@ class SpriteTests(unittest.TestCase):
                      if px[x, y][3] > 240 and min(px[x, y][:3]) > 245)
         self.assertGreater(whites, 200)
 
+    def test_reserved_swarm_colors_exact_shape_white_outline_badge(self):
+        expected = ["blue", "red", "orange", "indigo", "green",
+                    "violet", "gold"]
+        self.assertEqual([name for name, rgb in
+                          cur.RESERVED_CURSOR_COLORS[:7]], expected)
+        sprites = []
+        for name, rgb in cur.RESERVED_CURSOR_COLORS[:7]:
+            img = cur.render_cursor(120, "working", color=name,
+                                    badge_text=name[0])
+            px = img.load()
+            center = px[52, 52]
+            self.assertGreater(center[3], 240)
+            for got, want in zip(center[:3], rgb):
+                self.assertLess(abs(got - want), 12)
+            whites = sum(1 for y in range(120) for x in range(120)
+                         if px[x, y][3] > 240 and
+                         min(px[x, y][:3]) > 245)
+            self.assertGreater(whites, 200)
+            sprites.append(img.tobytes())
+        self.assertEqual(len(set(sprites)), 7)
+        with self.assertRaises(ValueError):
+            cur.render_cursor(64, color="notacolor")
+        with self.assertRaises(ValueError):
+            cur.render_cursor(64, color="blue", badge_text="toolong")
+
     def test_every_state_renders_distinct_badge(self):
         sprites = {}
         for state in cur.CURSOR_STATES:
@@ -107,6 +132,34 @@ class PathAndContextTests(unittest.TestCase):
         ctx.clear_guide(now=104.0)
         self.assertIsNone(ctx.snapshot(now=104.0)["guide"])
 
+    def test_move_through_glides_without_waypoint_pauses(self):
+        ctx = cur.CursorContext("glide", x=0, y=0, color="blue",
+                                badge_text="A")
+        path = ctx.move_through(
+            [(200, 100), (400, 300), (650, 120), (820, 420)],
+            duration=3.0, now=1000.0)
+        self.assertEqual(path[-1], (820.0, 420.0))
+        samples = [ctx.advance(1000.0 + i / 60.0) for i in range(181)]
+        jumps = [math.hypot(b[0] - a[0], b[1] - a[1])
+                 for a, b in zip(samples, samples[1:])]
+        # At display rate no frame teleports and no frame sits
+        # still mid glide waiting for the next move call.
+        self.assertLess(max(jumps), 20.0)
+        self.assertGreater(min(jumps[10:-10]), 0.5)
+        self.assertEqual(samples[-1], (820.0, 420.0))
+        with self.assertRaises(ValueError):
+            ctx.move_through([], now=1004.0)
+        with self.assertRaises(ValueError):
+            ctx.move_through([(math.nan, 1)], now=1004.0)
+
+    def test_sprite_cache_copy_is_isolated(self):
+        first = cur.render_cursor(56, "working", color="blue",
+                                  badge_text="A")
+        first.putpixel((28, 28), (1, 2, 3, 255))
+        second = cur.render_cursor(56, "working", color="blue",
+                                   badge_text="A")
+        self.assertNotEqual(second.getpixel((28, 28)), (1, 2, 3, 255))
+
     def test_pause_freezes_movement_and_resume_continues(self):
         ctx = cur.CursorContext("pause", x=0, y=0)
         ctx.move_to(300, 0, duration=1.0, now=10.0)
@@ -174,8 +227,12 @@ class PathAndContextTests(unittest.TestCase):
 class ManagerTests(unittest.TestCase):
     def test_manager_separate_contexts_background_untouched(self):
         manager = cur.CursorManager()
-        a = manager.create(agent="one", window_title="Editor", x=100, y=100)
-        b = manager.create(agent="two", window_title="Browser", x=900, y=100)
+        a = manager.create(agent="one", window_title="Editor", x=100, y=100,
+                           color="blue", badge_text="A")
+        b = manager.create(agent="two", window_title="Browser", x=900, y=100,
+                           color="red", badge_text="B")
+        self.assertEqual(a.snapshot()["color_name"], "blue")
+        self.assertEqual(b.snapshot()["badge_text"], "B")
         a.move_to(200, 300, duration=0.0)
         b.set_state("thinking")
         snap = manager.snapshot()
@@ -263,6 +320,9 @@ class OverlayTests(unittest.TestCase):
         overlay.stop()
         self.assertGreater(overlay.frames, 0)
         self.assertFalse(overlay.status()["failed"])
+        self.assertEqual(overlay.status()["target_fps"], 60.0)
+        self.assertIn("fps_measured", overlay.status())
+        self.assertIn("frame_ms_avg", overlay.status())
 
     def test_overlay_window_keys_cannot_collide(self):
         self.assertNotEqual(("a", "guide"), ("a:guide", "cursor"))

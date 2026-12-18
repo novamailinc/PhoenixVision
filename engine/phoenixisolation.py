@@ -415,7 +415,9 @@ class IsolatedEnvironment:
         self.runtime = self.base / "runtime"
         self.tmp = self.base / "tmp"
         self.browser_profile = self.base / "browser"
-        self.xauthority = self.base / "Xauthority"
+        # Inside the bound runtime dir, so a sandboxed app can
+        # actually read its own cookie through the profile binds.
+        self.xauthority = self.runtime / "Xauthority"
         self.state_file = self.base / "environment.json"
         self.display_number: Optional[int] = None
         self.display_name = ""
@@ -427,6 +429,7 @@ class IsolatedEnvironment:
         self._logs: Dict[int, Any] = {}
         self._exits: List[Dict[str, Any]] = []
         self.armed = False
+        self.stopped = False
         self.recoveries = 0
         self.started_at = 0.0
         self.lock = threading.RLock()
@@ -490,30 +493,50 @@ class IsolatedEnvironment:
 
     # X server ------------------------------------------------------
     def _make_cookie(self) -> None:
-        xauth = shutil.which("xauth")
-        if not xauth:
-            raise IsolationRefusal(
-                "xauth missing. An unauthenticated isolated "
-                "display is refused plainly.")
-        self._cookie = secrets.token_hex(32)
+        # Wildcard family entry: the sandbox changes the host name,
+        # so a host bound cookie entry never matches inside it and
+        # every sandboxed app is refused by its own display. The
+        # cookie itself stays secret, per agent, mode 600.
+        cookie = secrets.token_bytes(16)
+        self._cookie = cookie.hex()
         if self.xauthority.is_symlink():
             raise IsolationRefusal("X authority path is a symlink")
-        if self.xauthority.exists():
-            self.xauthority.unlink()
-        result = subprocess.run(
-            [xauth, "-f", str(self.xauthority), "add",
-             self.display_name, ".", self._cookie],
-            capture_output=True, timeout=10, check=False,
-            env=host_minimal_env())
-        if result.returncode != 0 \
-                or not self.xauthority.exists() \
-                or self.xauthority.stat().st_size == 0:
-            raise IsolationRefusal(
-                "xauth failed to write the agent cookie")
+        self.xauthority.parent.mkdir(parents=True, exist_ok=True)
+        number = str(self.display_number or 0).encode()
+        name = b"MIT-MAGIC-COOKIE-1"
+
+        def field(data: bytes) -> bytes:
+            return len(data).to_bytes(2, "big") + data
+
+        # One secret, three matching entries: wildcard for libXau,
+        # host name for the coordinator backend, sandbox host name
+        # for apps inside the namespace. Some client libraries
+        # match family and address exactly and ignore wildcard.
+        import socket as _socket
+        hosts = {_socket.gethostname().encode(), b"phoenixagent"}
+        entry = b"".join(
+            [(65535).to_bytes(2, "big") + field(b"")
+             + field(number) + field(name) + field(cookie)]
+            + [(256).to_bytes(2, "big") + field(host)
+               + field(number) + field(name) + field(cookie)
+               for host in sorted(hosts)])
+        fd = os.open(str(self.xauthority),
+                     os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, entry)
+        finally:
+            os.close(fd)
         os.chmod(self.xauthority, 0o600)
+        if self.xauthority.stat().st_size != len(entry):
+            raise IsolationRefusal(
+                "agent cookie write was incomplete")
 
     def start(self) -> Dict[str, Any]:
         with self.lock:
+            if self.stopped:
+                raise IsolationRefusal(
+                    "agent environment was stopped and stays "
+                    "stopped. Create a fresh environment.")
             if self.server is not None and self.server.poll() is None:
                 return self.state()
             self._make_profile()
@@ -581,7 +604,8 @@ class IsolatedEnvironment:
             previous = os.environ.get("XAUTHORITY")
             os.environ["XAUTHORITY"] = str(self.xauthority)
             try:
-                self.backend = X11Backend(self.display_name)
+                self.backend = X11Backend(
+                    self.display_name, str(self.xauthority))
             finally:
                 if previous is None:
                     os.environ.pop("XAUTHORITY", None)
@@ -594,6 +618,10 @@ class IsolatedEnvironment:
     def recover(self) -> Dict[str, Any]:
         """Restart a dead environment disarmed, profile data kept."""
         with self.lock:
+            if self.stopped:
+                raise IsolationRefusal(
+                    "agent environment was stopped and stays "
+                    "stopped. Create a fresh environment.")
             if self.alive():
                 return self.state()
             self.recoveries += 1
@@ -781,6 +809,9 @@ class IsolatedEnvironment:
     def launch(self, argv: Sequence[str],
                cwd: Optional[str] = None) -> Dict[str, Any]:
         with self.lock:
+            if self.stopped:
+                raise IsolationRefusal(
+                    "agent environment was stopped, launch refused")
             exe = self.spec.scopes.check_application(argv)
             self._make_profile()
             workdir = self._check_cwd(cwd)
@@ -868,6 +899,9 @@ class IsolatedEnvironment:
 
     # observation and input, agent display only ---------------------
     def _require_backend(self) -> Any:
+        if self.stopped:
+            raise IsolationRefusal(
+                "agent environment was stopped and stays stopped")
         if not self.alive():
             self.recover()
         if self.backend is None:
@@ -1027,6 +1061,7 @@ class IsolatedEnvironment:
 
     def stop(self) -> None:
         with self.lock:
+            self.stopped = True
             self._stop_apps()
             if self.backend is not None:
                 try:

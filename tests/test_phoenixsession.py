@@ -28,7 +28,16 @@ class WakeGateTest(unittest.TestCase):
                          "open the browser please")
         self.assertEqual(wake_command("hey phoenix, move the mouse"),
                          "move the mouse")
+        self.assertEqual(wake_command("Hello Phoenix"), "")
+        self.assertEqual(
+            wake_command("Hello Phoenix click the proof button"),
+            "click the proof button")
+        self.assertEqual(
+            wake_command("please, my baby Phoenix, move right"),
+            "move right")
+        self.assertEqual(wake_command("are you there Phoenix?"), "")
         self.assertIsNone(wake_command("open the browser"))
+        self.assertIsNone(wake_command("phoenixville open"))
         self.assertTrue(is_stop("phoenix stop"))
         self.assertFalse(is_stop("phoenix open the browser"))
 

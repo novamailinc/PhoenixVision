@@ -56,6 +56,39 @@ class WaylandRefusal(RuntimeError):
     pass
 
 
+_AUTH_LOCK = threading.RLock()
+
+
+class _auth_env:
+    """Point XAUTHORITY at one agent cookie while opening a display.
+
+    X client libraries read the cookie path from the process
+    environment, so parallel agents must serialize the open call
+    itself. The connection keeps its authority after opening, so
+    only the open is serialized, never the work.
+    """
+
+    def __init__(self, xauthority: str = "") -> None:
+        self.xauthority = xauthority or ""
+        self.previous: Optional[str] = None
+
+    def __enter__(self):
+        if self.xauthority:
+            _AUTH_LOCK.acquire()
+            self.previous = os.environ.get("XAUTHORITY")
+            os.environ["XAUTHORITY"] = self.xauthority
+        return self
+
+    def __exit__(self, *exc):
+        if self.xauthority:
+            if self.previous is None:
+                os.environ.pop("XAUTHORITY", None)
+            else:
+                os.environ["XAUTHORITY"] = self.previous
+            _AUTH_LOCK.release()
+        return False
+
+
 KEYSYMS = {
     "enter": 0xFF0D, "return": 0xFF0D, "tab": 0xFF09, "space": 0x20,
     "backspace": 0xFF08, "delete": 0xFFFF, "escape": 0xFF1B, "esc": 0xFF1B,
@@ -167,8 +200,10 @@ class NativeCapture:
     rectangles since the last drain.
     """
 
-    def __init__(self, display_name: str) -> None:
+    def __init__(self, display_name: str,
+                 xauthority: str = "") -> None:
         self.display_name = display_name
+        self.xauthority = xauthority or ""
         self.shm_ok = False
         self.damage_ok = False
         self.shm_reason = ""
@@ -207,8 +242,9 @@ class NativeCapture:
             self.xfixes.XFixesFetchRegion.restype = ctypes.c_void_p
 
     def _open(self) -> None:
-        self.display = self.x11.XOpenDisplay(
-            self.display_name.encode("utf-8"))
+        with _auth_env(self.xauthority):
+            self.display = self.x11.XOpenDisplay(
+                self.display_name.encode("utf-8"))
         if not self.display:
             raise RuntimeError(
                 "native capture could not open display %s" % self.display_name)
@@ -427,7 +463,9 @@ class X11Backend:
 
     name = "x11_native"
 
-    def __init__(self, display_name: str = "") -> None:
+    def __init__(self, display_name: str = "",
+                 xauthority: str = "") -> None:
+        self.xauthority = xauthority or ""
         session = detect_session()
         if session["wayland"] and not display_name:
             raise WaylandRefusal(
@@ -462,7 +500,8 @@ class X11Backend:
     # connection and recovery ---------------------------------------
     def _connect(self) -> None:
         from Xlib import display as xdisplay
-        self.conn = xdisplay.Display(self.display_name)
+        with _auth_env(self.xauthority):
+            self.conn = xdisplay.Display(self.display_name)
         self.root = self.conn.screen().root
         exts = []
         try:
@@ -503,7 +542,8 @@ class X11Backend:
             return None
         self._native_tried = True
         try:
-            self._native = NativeCapture(self.display_name)
+            self._native = NativeCapture(self.display_name,
+                                         self.xauthority)
         except Exception as exc:
             self._native_reason = str(exc)
             self._native = None
@@ -1015,7 +1055,8 @@ class X11Backend:
     # clipboard X selections -----------------------------------------
     def clipboard_set(self, text: str) -> None:
         from Xlib import display as xdisplay, X as xconst, protocol as xproto
-        conn = xdisplay.Display(self.display_name)
+        with _auth_env(self.xauthority):
+            conn = xdisplay.Display(self.display_name)
         root = conn.screen().root
         win = root.create_window(0, 0, 1, 1, 0, xconst.CopyFromParent)
         clipboard = conn.intern_atom("CLIPBOARD")
@@ -1065,7 +1106,8 @@ class X11Backend:
 
     def clipboard_get(self) -> str:
         from Xlib import display as xdisplay, X as xconst
-        conn = xdisplay.Display(self.display_name)
+        with _auth_env(self.xauthority):
+            conn = xdisplay.Display(self.display_name)
         root = conn.screen().root
         win = root.create_window(0, 0, 1, 1, 0, xconst.CopyFromParent)
         clipboard = conn.intern_atom("CLIPBOARD")

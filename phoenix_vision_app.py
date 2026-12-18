@@ -31,11 +31,15 @@ def ensure_files():
     privacy = DATA / 'privacy.json'
     if not privacy.exists(): privacy.write_text('{"zones":[],"blocked_window_terms":[]}', encoding='ascii')
     settings = DATA / 'settings.json'
-    if not settings.exists(): settings.write_text(json.dumps({'action_speed':'fastest','mouse_speed':5,'typing_speed':5,'voice_muted':False,'custom_instructions':'','frame_pump_fps':60,'stream_fps':60,'stream_width':1366,'stream_quality':78,'stream_delta':True,'voice_chunk_seconds':1.5,'full_takeover':False,'accuracy_mode':'maximum','observation_enabled':True}), encoding='ascii')
+    if not settings.exists(): settings.write_text(json.dumps({'action_speed':'fastest','mouse_speed':5,'typing_speed':5,'voice_muted':False,'custom_instructions':'','frame_pump_fps':60,'stream_fps':60,'stream_width':1366,'stream_quality':78,'stream_delta':True,'voice_chunk_seconds':1.5,'full_takeover':True,'startup_full_takeover':True,'audio_mode':'full_takeover','accuracy_mode':'maximum','observation_enabled':True}), encoding='ascii')
     try:
         current = json.loads(settings.read_text(encoding='utf-8-sig'))
-        if 'observation_enabled' not in current:
-            current['observation_enabled'] = True
+        changed = False
+        for key, value in {'observation_enabled': True, 'startup_full_takeover': True}.items():
+            if key not in current:
+                current[key] = value
+                changed = True
+        if changed:
             settings.write_text(json.dumps(current), encoding='ascii')
     except Exception:
         pass
@@ -50,10 +54,10 @@ def ensure_files():
             gate.write_text(result['gate'], encoding='ascii')
             log('Pairing complete. Starting Phoenix Vision.')
         else:
-            # Console and engine start disarmed without pairing. Relay
-            # agent waits for the gate file instead of blocking startup
-            # on a terminal prompt that a desktop launch cannot answer.
-            log('Pairing pending. Console starts disarmed, relay waits for pairing.')
+            # Relay agent waits for the gate file instead of blocking
+            # startup on a terminal prompt that a desktop launch
+            # cannot answer. Local full takeover default still starts.
+            log('Pairing pending. Full takeover default starts, relay waits for pairing.')
     return token, gate
 
 def run_engine():
@@ -100,8 +104,8 @@ def wait_local():
 def main():
     try:
         ensure_files()
-        stop = DATA / 'STOP'
-        if stop.exists(): stop.unlink()
+        # A stop file is an owner safety latch. Never delete it
+        # at startup; it blocks default full takeover arming.
         threads = [threading.Thread(target=run_engine, daemon=True), threading.Thread(target=run_console, daemon=True), threading.Thread(target=run_agent, daemon=True)]
         for thread in threads: thread.start()
         if wait_local():

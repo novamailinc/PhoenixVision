@@ -44,19 +44,17 @@ def _clean(text: Any) -> str:
 
 
 def wake_command(text: Any) -> Optional[str]:
-    """Return the command after a leading wake phrase, else None.
+    """Return words after Phoenix anywhere in the sentence.
 
-    Wake gating only. The returned words are an observation for the
-    decision provider, never a plan.
+    Wake gating only. Hello Phoenix, please Phoenix and Phoenix all
+    wake. The returned words are an observation for the decision
+    provider, never a plan.
     """
     cleaned = _clean(text)
-    for phrase in WAKE_PHRASES:
-        if cleaned == phrase:
-            return ""
-        for separator in (" ", ", ", ": "):
-            if cleaned.startswith(phrase + separator):
-                return cleaned[len(phrase) + len(separator):].strip(" ,.!?")
-    return None
+    match = re.search(r"(?<![a-z0-9])phoenix(?![a-z0-9])", cleaned)
+    if match is None:
+        return None
+    return cleaned[match.end():].strip(" ,.!?:;")
 
 
 def is_stop(text: Any) -> bool:
@@ -112,6 +110,7 @@ class PersistentPhoenixSession:
         self.resume_session_id = ""
         self.last_acked_sequence = -1
         self.awake_until = 0.0
+        self.decision_epoch = 0
         self.metrics: Dict[str, Any] = {
             "connections": 0, "reconnects": 0, "disconnects": 0,
             "frames": 0, "audio_chunks": 0, "transcripts": 0,
@@ -417,6 +416,7 @@ class PersistentPhoenixSession:
                 with self._lock:
                     self.metrics["stop_commands"] += 1
                     self.awake_until = 0.0
+                    self.decision_epoch += 1
                 self._record("stop", {"text": text})
                 try:
                     client.interrupt("voice stop phrase", disarm=True)
@@ -424,6 +424,10 @@ class PersistentPhoenixSession:
                     self._lane("transcript", "running", str(exc))
                 continue
             if partial:
+                if wake_command(text) is not None:
+                    self.awake_until = (
+                        time.monotonic() + self.awake_window_seconds)
+                    self._record("wake_partial", {"text": text[:500]})
                 continue
             command = wake_command(text)
             now = time.monotonic()
@@ -441,6 +445,8 @@ class PersistentPhoenixSession:
                 "kind": "wake_command", "command": command,
                 "transcript": text, "partial": False,
                 "received_monotonic_ns": time.monotonic_ns(),
+                "decision_epoch": self.decision_epoch,
+                "awake_deadline_monotonic": self.awake_until,
                 "frame": self._frame_bundle(client),
                 "audio": self._audio_bundle(client),
                 "session": self.state(),
@@ -483,6 +489,11 @@ class PersistentPhoenixSession:
                 self._record("decision_error", {
                     "command": event.get("command", ""),
                     "error": str(exc)[:300]})
+                continue
+            if event.get("decision_epoch") != self.decision_epoch or time.monotonic() > float(event.get("awake_deadline_monotonic") or 0):
+                with self._lock:
+                    self.metrics["decision_holds"] += 1
+                self._record("stale_decision_dropped", {"command": event.get("command", "")})
                 continue
             actions = self._normalise_actions(result)
             elapsed = round((time.monotonic_ns() - started) / 1e6, 3)
@@ -628,6 +639,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--port", type=int, default=8767)
     parser.add_argument("--token-file", required=True)
     parser.add_argument("--journal", default="")
+    parser.add_argument("--host-decision-dir", default="",
+                        help="embed the live Phoenix host agent")
+    parser.add_argument("--decision-timeout", type=float, default=120.0)
+    parser.add_argument("--awake-window", type=float, default=45.0)
     args = parser.parse_args(argv)
     token = Path(args.token_file).expanduser().read_text(
         encoding="utf-8-sig").strip()
@@ -640,9 +655,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         }), flush=True)
         return None
 
+    provider = observe
+    if args.host_decision_dir:
+        from phoenixhost import PhoenixHostDecisionProvider
+        provider = PhoenixHostDecisionProvider(
+            args.host_decision_dir,
+            timeout_seconds=args.decision_timeout)
     session = PersistentPhoenixSession(
-        observe, host=args.host, port=args.port, auth_token=token,
-        journal_path=args.journal or None)
+        provider, host=args.host, port=args.port, auth_token=token,
+        journal_path=args.journal or None,
+        awake_window_seconds=args.awake_window)
     try:
         session.run_forever()
     except KeyboardInterrupt:

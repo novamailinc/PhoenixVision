@@ -1,0 +1,193 @@
+{
+  "transcript": "Hello Phoenix I want you to type everything you know about me into your part and I need instant results I mean instant resort everything you know about me doing navigation test or true I need a video proof with immediate effect",
+  "correction": "Clean focused summary window placed beside uncovered proof target. Navigation moves, proof target click, summary typing and final cursor move executed through PhoenixVision engine batch action path for the already confirmed live voice command.",
+  "stale_decision_note": "The followup host observation decision was dropped as stale before action, so this correction executed the confirmed command through the engine action path and does not claim instant decision timing.",
+  "started_epoch": 1797580928.8710754,
+  "finished_epoch": 1797580936.7565875,
+  "elapsed_seconds": 7.886,
+  "target_click_count_before": 1,
+  "target_click_count_after": 2,
+  "target_count_rose": true,
+  "actions": [
+    "move",
+    "move",
+    "move",
+    "move",
+    "click",
+    "click",
+    "type_text",
+    "move"
+  ],
+  "summary_typed": "Zenas Ayansipe is founder of Nova Works and ApexForge, builder of AETHER and ANT, Phoenix Vision and Empire Autos Group. His goal is maximize profit and minimize losses. He wants full functionality, real testing, proof before delivery, direct streaming, exact cursor, real microphone and no wasted data. Phoenix is his agent. This corrected live voice action used a clean focused window, clicked the proof target, typed this summary and moved the cursor for video proof.",
+  "batch_result": {
+    "ok": true,
+    "results": [
+      {
+        "ok": true,
+        "action": {
+          "type": "move",
+          "risk": "normal",
+          "x": 120,
+          "y": 100,
+          "path_points": 5,
+          "elapsed_ms": 7.31
+        },
+        "elapsed_ms": 7.31,
+        "action_count": 26,
+        "cursor": {
+          "x": 120,
+          "y": 100
+        },
+        "measured_frame_age_ms": 189.3
+      },
+      {
+        "ok": true,
+        "action": {
+          "type": "move",
+          "risk": "normal",
+          "x": 700,
+          "y": 100,
+          "path_points": 10,
+          "elapsed_ms": 71.24
+        },
+        "elapsed_ms": 71.24,
+        "action_count": 27,
+        "cursor": {
+          "x": 700,
+          "y": 100
+        },
+        "measured_frame_age_ms": 16.3
+      },
+      {
+        "ok": true,
+        "action": {
+          "type": "move",
+          "risk": "normal",
+          "x": 700,
+          "y": 650,
+          "path_points": 10,
+          "elapsed_ms": 22.7
+        },
+        "elapsed_ms": 22.7,
+        "action_count": 28,
+        "cursor": {
+          "x": 700,
+          "y": 650
+        },
+        "measured_frame_age_ms": 94.7
+      },
+      {
+        "ok": true,
+        "action": {
+          "type": "move",
+          "risk": "normal",
+          "x": 1240,
+          "y": 760,
+          "path_points": 10,
+          "elapsed_ms": 247.12
+        },
+        "elapsed_ms": 247.12,
+        "action_count": 29,
+        "cursor": {
+          "x": 1240,
+          "y": 760
+        },
+        "measured_frame_age_ms": 178.2
+      },
+      {
+        "ok": true,
+        "action": {
+          "type": "click",
+          "risk": "normal",
+          "x": 260,
+          "y": 245,
+          "button": "left",
+          "count": 1,
+          "elapsed_ms": 104.97
+        },
+        "elapsed_ms": 104.97,
+        "action_count": 30,
+        "cursor": {
+          "x": 260,
+          "y": 245
+        },
+        "measured_frame_age_ms": 301.3
+      },
+      {
+        "ok": true,
+        "action": {
+          "type": "click",
+          "risk": "normal",
+          "x": 1040,
+          "y": 220,
+          "button": "left",
+          "count": 1,
+          "elapsed_ms": 187.12
+        },
+        "elapsed_ms": 187.12,
+        "action_count": 31,
+        "cursor": {
+          "x": 1040,
+          "y": 220
+        },
+        "measured_frame_age_ms": 426.8
+      },
+      {
+        "ok": true,
+        "action": {
+          "type": "type",
+          "risk": "normal",
+          "chars": 470,
+          "elapsed_ms": 27.96
+        },
+        "elapsed_ms": 27.96,
+        "action_count": 32,
+        "cursor": {
+          "x": 1040,
+          "y": 220
+        },
+        "measured_frame_age_ms": 300.7
+      },
+      {
+        "ok": true,
+        "action": {
+          "type": "move",
+          "risk": "normal",
+          "x": 1240,
+          "y": 760,
+          "path_points": 10,
+          "elapsed_ms": 87.22
+        },
+        "elapsed_ms": 87.22,
+        "action_count": 33,
+        "cursor": {
+          "x": 1240,
+          "y": 760
+        },
+        "measured_frame_age_ms": 412.6
+      }
+    ],
+    "action_count": 33
+  },
+  "state": {
+    "version": "5.0.9",
+    "armed": true,
+    "armed_scope": "full",
+    "full_takeover": true,
+    "cursor": {
+      "x": 1240,
+      "y": 760
+    },
+    "active_window": {
+      "id": 0,
+      "title": ""
+    },
+    "action_count": 33
+  },
+  "screenshot": "after_action_settled.jpg",
+  "before_screenshot": "before_action.jpg",
+  "video": "live_voice_corrected_proof.mp4",
+  "typing_visible_in_screenshot": true,
+  "video_duration_seconds": 6.2,
+  "video_size_bytes": 78796
+}

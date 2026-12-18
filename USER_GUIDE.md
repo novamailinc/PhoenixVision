@@ -6,9 +6,8 @@ Start Phoenix Vision
 
 1. Double click the Phoenix Vision desktop shortcut.
 2. Wait for the Phoenix Vision window and the tray icon.
-3. Choose a mode. Dry run and guide never execute. Background and drive execute reversible steps. Full takeover executes your voice command as given once you arm it.
-4. Tap Give full access only when you want Phoenix to control the computer.
-5. Speak naturally. You can give the next instruction before the current task finishes.
+3. Phoenix Vision starts in full access full takeover by default.
+4. Speak naturally. You can give the next instruction before the current task finishes.
 
 Stop Phoenix Vision
 
@@ -29,7 +28,7 @@ What the companion cursor means
 
 Restart and persistence
 
-Settings, metrics and the last instruction persist across restart. Armed control never survives restart. After a reboot or crash, Phoenix Vision starts disarmed and you arm it again. That rule prevents silent control after recovery.
+Settings, metrics and the last instruction persist across restart. Phoenix Vision starts in full access full takeover by default. Emergency stop, voice stop and disarm end control for the live session. A stop file blocks startup arming until you remove it on the computer. Choosing a non full mode locally turns the startup default off.
 
 Updates
 

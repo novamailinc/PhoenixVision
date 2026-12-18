@@ -1,0 +1,8 @@
+{
+  "startup_armed": true,
+  "armed_scope": "full",
+  "full_takeover": true,
+  "effective_mode": "full_takeover",
+  "emergency_stop_disarmed": true,
+  "screenshot": "proof_startup_full_takeover_20261218.png"
+}

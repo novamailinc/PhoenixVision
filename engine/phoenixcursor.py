@@ -11,8 +11,10 @@ background window targeting. Full takeover is the one mode where the
 virtual cursor and the real input cursor move as one.
 
 States: idle, listening, thinking, working, paused, error, done.
-The arrow itself never changes shape or colour. State reads from a
-small badge at the tail plus motion: a breathing ring while
+The arrow itself never changes shape. The main Phoenix cursor stays
+black. Each swarm agent reserves its own fill colour while keeping
+the thick white outline. State and identity read from a small badge
+at the tail plus motion: a breathing ring while
 listening, orbiting dots while thinking, a click pulse on press, a
 fading trail while dragging, and a guide ring at the target point.
 
@@ -28,7 +30,7 @@ import sys
 import threading
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 CURSOR_STATES = ("idle", "listening", "thinking", "working", "paused", "error", "done")
@@ -56,6 +58,28 @@ STATE_STYLE: Dict[str, Dict[str, Any]] = {
     "done": {"accent": (34, 197, 94), "badge": "check", "label": "Done"},
 }
 
+# Reserved swarm agent colours. Order is the public identity order:
+# blue, red, orange, indigo, green, violet, gold, then extra lanes.
+RESERVED_CURSOR_COLORS = (
+    ("blue", (37, 99, 235)),
+    ("red", (220, 38, 38)),
+    ("orange", (234, 88, 12)),
+    ("indigo", (79, 70, 229)),
+    ("green", (22, 163, 74)),
+    ("violet", (147, 51, 234)),
+    ("gold", (202, 138, 4)),
+    ("cyan", (8, 145, 178)),
+    ("pink", (219, 39, 119)),
+    ("teal", (13, 148, 136)),
+    ("lime", (101, 163, 13)),
+    ("magenta", (192, 38, 211)),
+    ("sky", (2, 132, 199)),
+    ("rose", (225, 29, 72)),
+    ("amber", (217, 119, 6)),
+    ("purple", (126, 34, 206)),
+)
+DEFAULT_CURSOR_COLOR = ("black", (8, 10, 14))
+
 DEFAULT_SIZE = 56  # sprite box in pixels at 1x, arrow inside with padding
 MAX_CONTEXTS = 32
 MAX_STEPS = 240
@@ -68,6 +92,18 @@ TRAIL_TTL_SECONDS = 0.9
 PRESS_SECONDS = 0.18
 PULSE_SECONDS = 0.45
 MAX_MOVEMENT_SECONDS = 5.0
+# Normal mouse feel: the overlay presents at display rate and the
+# movement clock is continuous, so a glide is sampled every frame
+# instead of jumping between sparse snapshots.
+OVERLAY_TARGET_FPS = 60.0
+# Visible glide speed for a default move, pixels each second. Fast
+# enough to feel responsive, slow enough to read as a hand moving.
+GLIDE_PIXELS_PER_SECOND = 1100.0
+_SPRITE_CACHE_MAX = 256
+_sprite_cache: "OrderedDict[Any, Any]" = OrderedDict()
+_sprite_cache_lock = threading.Lock()
+_font_cache: Dict[int, Any] = {}
+_ALPHA_THRESHOLD_LUT = [0] * 25 + [255] * 231
 
 
 def _finite_number(value: Any, name: str) -> float:
@@ -117,7 +153,7 @@ def _duration(value: Optional[float], distance: float) -> float:
     if value is None:
         if distance < 1.0:
             return 0.0
-        return min(0.45, max(0.12, distance / 2400.0))
+        return min(0.9, max(0.18, distance / GLIDE_PIXELS_PER_SECOND))
     duration = _finite_number(value, "duration")
     if duration < 0.0 or duration > MAX_MOVEMENT_SECONDS:
         raise ValueError("duration is outside the supported range")
@@ -136,6 +172,34 @@ def _accent(value: Any) -> Tuple[int, int, int]:
                 item < 0 or item > 255 for item in value)):
         raise ValueError("accent must contain three colour values")
     return (value[0], value[1], value[2])
+
+
+def _cursor_color(value: Any) -> Tuple[str, Tuple[int, int, int]]:
+    if value is None:
+        return DEFAULT_CURSOR_COLOR
+    if isinstance(value, str):
+        name = value.strip().lower()
+        for color_name, rgb in (DEFAULT_CURSOR_COLOR,) + RESERVED_CURSOR_COLORS:
+            if name == color_name:
+                return (color_name, rgb)
+        raise ValueError("cursor color is not a reserved color")
+    if isinstance(value, (tuple, list)) and len(value) == 2:
+        name = _text(value[0], "cursor color name").lower()
+        rgb = _accent(value[1])
+        for color_name, reserved_rgb in (DEFAULT_CURSOR_COLOR,) + RESERVED_CURSOR_COLORS:
+            if name == color_name and rgb == reserved_rgb:
+                return (color_name, rgb)
+        raise ValueError("cursor color does not match a reserved color")
+    raise ValueError("cursor color must be a reserved color name")
+
+
+def _badge_text(value: Any) -> str:
+    if value is None:
+        return ""
+    text = _text(value, "badge text", True).upper()
+    if len(text) > 2 or (text and not text.isalnum()):
+        raise ValueError("badge text must be one or two letters or numbers")
+    return text
 
 
 def _pil():
@@ -163,53 +227,37 @@ def hotspot_offset(size: int, pad: float = 0.10) -> Tuple[int, int]:
             round(pad * size + HOTSPOT[1] * inner))
 
 
-def render_cursor(size: int = DEFAULT_SIZE, state: str = "idle",
-                  phase: float = 0.0, pulse: float = 0.0,
-                  scale: float = 1.0):
-    """Paint the virtual cursor sprite as an RGBA PIL image.
+def _render_cursor_base(size: int, state: str, scale: float,
+                        color_name: str, fill: Tuple[int, int, int],
+                        badge: str):
+    """Static arrow sprite, cached.
 
-    Bold black arrow, thick white outline with rounded joins, soft
-    drop shadow. State badge sits at the tail. Phase drives motion
-    (0..1 loop), pulse is click pulse progress (0..1, 0 = none),
-    scale is the press squash factor.
+    The supersampled arrow, blurred shadow, white outline and badge
+    never change between frames for one agent identity. Painting
+    them again every frame cost about ten milliseconds a cursor,
+    which starved the overlay and made swarm movement jump. The
+    base is painted once and copied; only the breathing ring, the
+    click pulse and the thinking orbit are drawn per frame, at
+    final size, in well under a millisecond.
     """
-    size = _sprite_size(size)
-    phase = _finite_number(phase, "phase") % 1.0
-    pulse = min(1.0, max(0.0, _finite_number(pulse, "pulse")))
-    scale = min(1.5, max(0.5, _finite_number(scale, "scale")))
+    key = (size, state, round(scale, 2), color_name, badge)
+    with _sprite_cache_lock:
+        cached = _sprite_cache.get(key)
+        if cached is not None:
+            _sprite_cache.move_to_end(key)
+            return cached.copy()
     Image, ImageDraw, ImageFilter = _pil()
-    if state not in STATE_STYLE:
-        state = "error"
     style = STATE_STYLE[state]
-    accent = style["accent"]
+    accent = fill if color_name != "black" else style["accent"]
     ss = 4  # supersample for clean edges
     box = int(size * ss)
     pad = 0.16  # room for outline, shadow, badge and pulse ring
     img = Image.new("RGBA", (box, box), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-
-    cx = cy = box / 2.0
-    # Click pulse ring expanding from the tip area.
-    if pulse > 0.0:
-        hx, hy = hotspot_offset(box, pad)
-        radius = (0.08 + 0.22 * pulse) * box
-        alpha = int(200 * (1.0 - pulse))
-        width = max(2, int(0.035 * box * (1.0 - pulse * 0.5)))
-        draw.ellipse([hx - radius, hy - radius, hx + radius, hy + radius],
-                     outline=accent + (alpha,), width=width)
-    # Listening and working breathing ring around the whole arrow.
-    if style["badge"] == "ring":
-        breathe = 0.5 + 0.5 * math.sin(phase * 2.0 * math.pi)
-        radius = box * (0.35 + 0.04 * breathe)
-        alpha = int(90 + 90 * breathe)
-        draw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius],
-                     outline=accent + (alpha,), width=max(2, int(0.022 * box)))
-
     points = arrow_polygon(box, pad)
     if scale != 1.0:
         hx, hy = hotspot_offset(box, pad)
-        points = [(hx + (x - hx) * scale, hy + (y - hy) * scale) for x, y in points]
-
+        points = [(hx + (x - hx) * scale, hy + (y - hy) * scale)
+                  for x, y in points]
     # Soft shadow: black silhouette, blurred, offset down right.
     shadow = Image.new("RGBA", (box, box), (0, 0, 0, 0))
     sdraw = ImageDraw.Draw(shadow)
@@ -219,28 +267,117 @@ def render_cursor(size: int = DEFAULT_SIZE, state: str = "idle",
     shadow = shadow.filter(ImageFilter.GaussianBlur(radius=0.030 * box))
     img.alpha_composite(shadow)
     draw = ImageDraw.Draw(img)
-
-    # Thick white outline first, then the black fill on top. Drawing
-    # the outline as a wide jointed line keeps the corners rounded
-    # exactly like the reference.
+    # Thick white outline first, then the reserved fill on top.
     outline_width = int(0.085 * box)
     draw.line(points + [points[0]], fill=(255, 255, 255, 255),
               width=outline_width, joint="curve")
     for x, y in points:
         r = outline_width / 2.0
-        draw.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255, 255))
-    draw.polygon(points, fill=(8, 10, 14, 255))
+        draw.ellipse([x - r, y - r, x + r, y + r],
+                     fill=(255, 255, 255, 255))
+    draw.polygon(points, fill=fill + (255,))
+    if style["badge"] != "orbit" or badge:
+        _draw_badge(draw, box, style, 0.0, accent, badge)
+    base = img.resize((size, size), Image.LANCZOS)
+    with _sprite_cache_lock:
+        _sprite_cache[key] = base
+        _sprite_cache.move_to_end(key)
+        while len(_sprite_cache) > _SPRITE_CACHE_MAX:
+            _sprite_cache.popitem(last=False)
+    return base.copy()
 
-    _draw_badge(draw, box, style, phase)
-    return img.resize((size, size), Image.LANCZOS)
+
+def render_cursor(size: int = DEFAULT_SIZE, state: str = "idle",
+                  phase: float = 0.0, pulse: float = 0.0,
+                  scale: float = 1.0, color: Any = None,
+                  badge_text: str = ""):
+    """Paint the virtual cursor sprite as an RGBA PIL image.
+
+    Exact bold arrow shape, reserved agent fill colour, thick white
+    outline with rounded joins, soft drop shadow. Identity badge
+    sits at the tail. Phase drives motion (0..1 loop), pulse is
+    click pulse progress (0..1, 0 = none), scale is the press
+    squash factor.
+    """
+    size = _sprite_size(size)
+    phase = _finite_number(phase, "phase") % 1.0
+    pulse = min(1.0, max(0.0, _finite_number(pulse, "pulse")))
+    scale = min(1.5, max(0.5, _finite_number(scale, "scale")))
+    if state not in STATE_STYLE:
+        state = "error"
+    style = STATE_STYLE[state]
+    color_name, fill = _cursor_color(color)
+    badge = _badge_text(badge_text)
+    accent = fill if color_name != "black" else style["accent"]
+    # Animation is quantized to eight steps a cycle. The arrow
+    # position still updates every display frame, while the ring
+    # and orbit repaint about ten times a second, which is all the
+    # eye can read from a breathing ring and lets the overlay skip
+    # repainting identical pixels on the frames between steps.
+    phase = round(phase * 8.0) / 8.0 % 1.0
+    pulse = round(pulse * 20.0) / 20.0
+    img = _render_cursor_base(size, state, scale, color_name, fill,
+                              badge)
+    if pulse <= 0.0 and style["badge"] not in ("ring", "orbit"):
+        return img
+    if style["badge"] == "orbit" and badge and pulse <= 0.0:
+        return img
+    # Dynamic layer under the arrow would need a fresh composite;
+    # drawing the ring and pulse on a transparent layer and putting
+    # the arrow over it keeps the exact layering of the old sprite.
+    Image, ImageDraw, _ = _pil()
+    layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    pad = 0.16
+    if pulse > 0.0:
+        hx, hy = hotspot_offset(size, pad)
+        radius = (0.08 + 0.22 * pulse) * size
+        alpha = int(200 * (1.0 - pulse))
+        width = max(1, int(0.035 * size * (1.0 - pulse * 0.5)))
+        draw.ellipse([hx - radius, hy - radius, hx + radius, hy + radius],
+                     outline=accent + (alpha,), width=width)
+    if style["badge"] == "ring":
+        breathe = 0.5 + 0.5 * math.sin(phase * 2.0 * math.pi)
+        radius = size * (0.35 + 0.04 * breathe)
+        alpha = int(90 + 90 * breathe)
+        c = size / 2.0
+        draw.ellipse([c - radius, c - radius, c + radius, c + radius],
+                     outline=accent + (alpha,),
+                     width=max(1, int(0.022 * size)))
+    layer.alpha_composite(img)
+    if style["badge"] == "orbit" and not badge:
+        draw = ImageDraw.Draw(layer)
+        _draw_badge(draw, size, style, phase, accent, "")
+    return layer
 
 
-def _draw_badge(draw, box: int, style: Dict[str, Any], phase: float) -> None:
-    accent = style["accent"]
+def _draw_badge(draw, box: int, style: Dict[str, Any], phase: float,
+                accent: Tuple[int, int, int], badge_text: str = "") -> None:
     badge = style["badge"]
     # Badge sits low right of the tail, clear of the arrow body.
     bx, by = box * 0.68, box * 0.76
     r = box * 0.115
+    if badge_text:
+        draw.ellipse([bx - r, by - r, bx + r, by + r],
+                     fill=accent + (255,),
+                     outline=(255, 255, 255, 255),
+                     width=max(2, int(box * 0.02)))
+        font_size = max(10, int(box * (0.13 if len(badge_text) == 1
+                                       else 0.10)))
+        font = _font_cache.get(font_size)
+        if font is None:
+            try:
+                from PIL import ImageFont
+                font = ImageFont.truetype(
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                    font_size)
+            except Exception:
+                from PIL import ImageFont
+                font = ImageFont.load_default()
+            _font_cache[font_size] = font
+        draw.text((bx, by), badge_text, font=font,
+                  fill=(255, 255, 255, 255), anchor="mm")
+        return
     if badge == "orbit":
         for i in range(3):
             angle = phase * 2.0 * math.pi + i * (2.0 * math.pi / 3.0)
@@ -373,7 +510,8 @@ class CursorContext:
 
     def __init__(self, context_id: str, agent: str = "phoenix",
                  window_id: Optional[int] = None, window_title: str = "",
-                 x: float = 0, y: float = 0) -> None:
+                 x: float = 0, y: float = 0, color: Any = None,
+                 badge_text: str = "") -> None:
         self.id = _text(context_id, "context id")
         self.agent = _text(agent, "agent")
         if window_id is not None and (
@@ -384,6 +522,8 @@ class CursorContext:
         self.window_title = _text(window_title, "window title", True)
         self.x = _coordinate(x, "x")
         self.y = _coordinate(y, "y")
+        self.color_name, self.color = _cursor_color(color)
+        self.badge_text = _badge_text(badge_text)
         self.state = "idle"
         self.label = STATE_STYLE["idle"]["label"]
         self.visible = True
@@ -424,21 +564,18 @@ class CursorContext:
             return 1.0
 
     def _prune_trail(self, moment: float) -> None:
-        clean = []
-        for point in self.trail:
-            if not isinstance(point, (list, tuple)) or len(point) < 2:
-                continue
-            try:
-                px = _coordinate(point[0], "trail x")
-                py = _coordinate(point[1], "trail y")
-                stamp = (_finite_number(point[2], "trail time")
-                         if len(point) > 2 else moment)
-            except ValueError:
-                continue
-            if moment - stamp <= TRAIL_TTL_SECONDS:
-                clean.append((px, py, stamp))
-        self.trail.clear()
-        self.trail.extend(clean[-TRAIL_MAX_POINTS:])
+        # Points enter the trail only through validated movement
+        # calls, so pruning is a cheap expiry scan. The old version
+        # revalidated every coordinate through helper calls, and
+        # advance runs several times a frame for each cursor, which
+        # alone cost milliseconds a frame across a swarm.
+        cutoff = moment - TRAIL_TTL_SECONDS
+        kept = [point for point in self.trail
+                if isinstance(point, tuple) and len(point) >= 3
+                and point[2] >= cutoff]
+        if len(kept) != len(self.trail):
+            self.trail.clear()
+            self.trail.extend(kept)
 
     def trail_points(self, now: Optional[float] = None) -> List[Tuple[float, float]]:
         moment = _moment(now)
@@ -550,7 +687,84 @@ class CursorContext:
                      now: Optional[float] = None) -> Dict[str, Any]:
         return self.set_state("error", label, now=now)
 
-    def move_to(self, x: float, y: float, steps: int = 24,
+    def move_through(self, points: Sequence[Tuple[float, float]],
+                     duration: Optional[float] = None,
+                     now: Optional[float] = None
+                     ) -> List[Tuple[float, float]]:
+        """Glide through waypoints as one continuous hand movement.
+
+        Separate move calls with a sleep between them stop and start
+        at every waypoint, which reads as lag even at a high frame
+        rate. This builds one Catmull Rom spline through every
+        waypoint, sampled densely, and the movement clock carries
+        the cursor along it with no pause and no corner snap.
+        """
+        if not isinstance(points, (list, tuple)) or not points:
+            raise ValueError("points must be a nonempty sequence")
+        clean = []
+        for point in list(points)[:64]:
+            if not isinstance(point, (list, tuple)) or len(point) < 2:
+                raise ValueError("each point must contain x and y")
+            clean.append((_coordinate(point[0], "point x"),
+                          _coordinate(point[1], "point y")))
+        moment = _moment(now)
+        with self.lock:
+            self.advance(moment)
+            anchors = [(self.x, self.y)] + clean
+            length = sum(math.hypot(b[0] - a[0], b[1] - a[1])
+                         for a, b in zip(anchors, anchors[1:]))
+            clean_duration = _duration(duration, length)
+            if clean_duration == 0.0 or length < 1.0:
+                self._movement = None
+                self.x, self.y = clean[-1]
+                self.trail.append((self.x, self.y, moment))
+                self.changed_at = time.time()
+                return list(anchors)
+            samples = max(48, min(MAX_STEPS,
+                                  int(clean_duration * OVERLAY_TARGET_FPS)))
+            path: List[Tuple[float, float]] = []
+            segments = len(anchors) - 1
+            for i in range(samples + 1):
+                t = i / samples
+                # Ease only the very start and end of the whole
+                # glide, never at intermediate waypoints.
+                eased = t * t * (3.0 - 2.0 * t)
+                scaled = eased * segments
+                seg = min(segments - 1, int(scaled))
+                u = scaled - seg
+                p0 = anchors[max(0, seg - 1)]
+                p1 = anchors[seg]
+                p2 = anchors[seg + 1]
+                p3 = anchors[min(segments, seg + 2)]
+                point = []
+                for axis in (0, 1):
+                    point.append(0.5 * (
+                        2.0 * p1[axis]
+                        + (-p0[axis] + p2[axis]) * u
+                        + (2.0 * p0[axis] - 5.0 * p1[axis]
+                           + 4.0 * p2[axis] - p3[axis]) * u * u
+                        + (-p0[axis] + 3.0 * p1[axis]
+                           - 3.0 * p2[axis] + p3[axis]) * u * u * u))
+                path.append((point[0], point[1]))
+            path[0] = anchors[0]
+            path[-1] = clean[-1]
+            self._release_press()
+            self.trail.append((self.x, self.y, moment))
+            self._movement = {
+                "path": path,
+                "started": moment,
+                "duration": clean_duration,
+                "target": clean[-1],
+                "next_index": 1,
+                "pending_click": False,
+                "drag": False,
+            }
+            if self.state == "paused":
+                self._paused_at = moment
+            self.changed_at = time.time()
+            return list(path)
+
+    def move_to(self, x: float, y: float, steps: int = 48,
                 duration: Optional[float] = None,
                 now: Optional[float] = None) -> List[Tuple[float, float]]:
         return self._move_to(x, y, steps, duration, now, False, False)
@@ -595,7 +809,7 @@ class CursorContext:
             return list(path)
 
     def click(self, x: Optional[float] = None, y: Optional[float] = None,
-              steps: int = 24, duration: Optional[float] = None,
+              steps: int = 48, duration: Optional[float] = None,
               now: Optional[float] = None) -> Dict[str, Any]:
         if (x is None) != (y is None):
             raise ValueError("click needs both x and y or neither")
@@ -639,7 +853,7 @@ class CursorContext:
             self.changed_at = time.time()
             return self.snapshot(moment)
 
-    def drag_to(self, x: float, y: float, steps: int = 32,
+    def drag_to(self, x: float, y: float, steps: int = 64,
                 duration: Optional[float] = None,
                 now: Optional[float] = None) -> List[Tuple[float, float]]:
         target_x = _coordinate(x, "x")
@@ -749,7 +963,12 @@ class CursorContext:
                 "guide": ({"x": self.guide[0], "y": self.guide[1]}
                           if self.guide else None),
                 "trail_points": len(self.trail),
-                "accent": list(STATE_STYLE[self.state]["accent"]),
+                "color_name": self.color_name,
+                "color": list(self.color),
+                "badge_text": self.badge_text,
+                "accent": list(self.color if self.color_name != "black"
+                               else STATE_STYLE[self.state]["accent"]),
+                "state_accent": list(STATE_STYLE[self.state]["accent"]),
                 "changed_at": self.changed_at,
             }
 
@@ -774,11 +993,14 @@ class CursorManager:
 
     def create(self, agent: str = "phoenix", window_id: Optional[int] = None,
                window_title: str = "", x: float = 0, y: float = 0,
-               context_id: str = "") -> CursorContext:
+               context_id: str = "", color: Any = None,
+               badge_text: str = "") -> CursorContext:
         clean_agent = _text(agent, "agent")
         clean_title = _text(window_title, "window title", True)
         clean_x = _coordinate(x, "x")
         clean_y = _coordinate(y, "y")
+        clean_color = _cursor_color(color)
+        clean_badge = _badge_text(badge_text)
         if window_id is not None and (
                 isinstance(window_id, bool) or
                 not isinstance(window_id, int) or window_id < 0):
@@ -793,7 +1015,8 @@ class CursorManager:
             while not cid or cid in self.contexts:
                 cid = "cursor_" + uuid.uuid4().hex[:12]
             ctx = CursorContext(cid, clean_agent, window_id, clean_title,
-                                clean_x, clean_y)
+                                clean_x, clean_y, color=clean_color,
+                                badge_text=clean_badge)
             self.contexts[cid] = ctx
             return ctx
 
@@ -850,12 +1073,19 @@ class _OverlayHealth:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.frames = 0
+        self.frame_ms_last = 0.0
+        self.frame_ms_avg = 0.0
+        self._frame_stamps: deque = deque(maxlen=240)
         self.lock = threading.RLock()
         self.failed = False
         self.last_error = ""
         self._stopped = False
 
     def status(self) -> Dict[str, Any]:
+        stamps = list(self._frame_stamps)
+        fps = 0.0
+        if len(stamps) > 1 and stamps[-1] > stamps[0]:
+            fps = (len(stamps) - 1) / (stamps[-1] - stamps[0])
         return {
             "failed": self.failed,
             "last_error": self.last_error,
@@ -863,6 +1093,10 @@ class _OverlayHealth:
             "running": bool(self._thread and self._thread.is_alive()),
             "stopped": self._stopped,
             "windows": len(self.windows),
+            "target_fps": OVERLAY_TARGET_FPS,
+            "fps_measured": round(fps, 2),
+            "frame_ms_last": round(self.frame_ms_last, 3),
+            "frame_ms_avg": round(self.frame_ms_avg, 3),
         }
 
     def _record_failure(self, exc: BaseException) -> None:
@@ -906,12 +1140,33 @@ class _OverlayHealth:
         self._stopped = False
 
         def loop() -> None:
+            # Deadline scheduling at display rate. The old loop
+            # slept a fixed thirtieth of a second after painting,
+            # so paint time came straight off the frame rate and
+            # seven cursors fell well under thirty frames a second.
+            # Here each frame is due one sixtieth after the last,
+            # paint time is absorbed, and a frame that overruns by
+            # more than two intervals drops the debt instead of
+            # bursting to catch up.
+            interval = 1.0 / OVERLAY_TARGET_FPS
+            deadline = time.monotonic()
             while not self._stop.is_set():
+                started = time.monotonic()
                 try:
                     self.render_once()
                 except Exception:
                     break
-                self._stop.wait(1.0 / 30.0)
+                elapsed_ms = (time.monotonic() - started) * 1000.0
+                self.frame_ms_last = elapsed_ms
+                self.frame_ms_avg = (
+                    elapsed_ms if not self.frame_ms_avg else
+                    self.frame_ms_avg * 0.9 + elapsed_ms * 0.1)
+                self._frame_stamps.append(time.monotonic())
+                deadline += interval
+                now = time.monotonic()
+                if deadline < now - 2.0 * interval:
+                    deadline = now
+                self._stop.wait(max(0.0, deadline - now))
 
         self._thread = threading.Thread(target=loop, daemon=True,
                                         name="phoenix_virtual_cursor")
@@ -949,13 +1204,13 @@ class _OverlayHealth:
 
 
 def _trail_geometry(points: List[Tuple[float, float]]):
-    recent = points[-24:]
+    recent = points[-16:]
     xs = [point[0] for point in recent]
     ys = [point[1] for point in recent]
     left = int(math.floor(min(xs))) - 12
     top = int(math.floor(min(ys))) - 12
     span = max(max(xs) - left, max(ys) - top) + 24
-    extent = int(max(48, min(math.ceil(span), 900)))
+    extent = int(max(48, min(math.ceil(span), 360)))
     scale = min(1.0, (extent - 24) / max(1.0, span - 24)) if span > 24 else 1.0
     local = [((point[0] - left) * scale, (point[1] - top) * scale)
              for point in recent]
@@ -968,8 +1223,8 @@ class X11CursorOverlay(_OverlayHealth):
     The bounding shape follows the sprite alpha. The input shape is
     empty, so clicks pass through the whole overlay including the
     solid arrow. Windows never take focus and never move the user
-    cursor. Animation runs on its own thread at about 30 frames a
-    second. A render failure is recorded and shown on every context.
+    cursor. Animation runs on its own thread at display rate,
+    sixty frames a second. A render failure is recorded and shown on every context.
     """
 
     SHAPE_BOUNDING = 0
@@ -985,6 +1240,12 @@ class X11CursorOverlay(_OverlayHealth):
         self.xext = ctypes.CDLL("libXext.so.6")
         self._bind()
         self.display_name = display_name
+        self._painted: Dict[Tuple[str, str], Any] = {}
+        self._shape_painted: Dict[Tuple[str, str], Any] = {}
+        self._window_sizes: Dict[Tuple[str, str], int] = {}
+        self._window_pos: Dict[Tuple[str, str], Tuple[int, int]] = {}
+        self._mapped: set = set()
+        self._trail_painted_at: Dict[Tuple[str, str], float] = {}
         self.display = None
         self.screen = 0
         self.root = 0
@@ -1037,6 +1298,7 @@ class X11CursorOverlay(_OverlayHealth):
         self.x11.XCreateGC.restype = vp
         self.x11.XCreateGC.argtypes = [vp, ul, ul, vp]
         self.x11.XSetForeground.argtypes = [vp, vp, ul]
+        self.x11.XSetBackground.argtypes = [vp, vp, ul]
         self.x11.XFillRectangle.argtypes = [vp, ul, vp, i, i, c.c_uint, c.c_uint]
         self.x11.XCreateImage.restype = vp
         self.x11.XCreateImage.argtypes = [vp, vp, c.c_uint, i, i, c.c_char_p,
@@ -1060,6 +1322,20 @@ class X11CursorOverlay(_OverlayHealth):
         self.xext.XShapeCombineRectangles.argtypes = [
             vp, ul, i, i, i, vp, i, i, i]
 
+        class XImage(c.Structure):
+            _fields_ = [("width", c.c_int), ("height", c.c_int),
+                        ("xoffset", c.c_int), ("format", c.c_int),
+                        ("data", c.c_void_p), ("byte_order", c.c_int),
+                        ("bitmap_unit", c.c_int),
+                        ("bitmap_bit_order", c.c_int),
+                        ("bitmap_pad", c.c_int), ("depth", c.c_int),
+                        ("bytes_per_line", c.c_int),
+                        ("bits_per_pixel", c.c_int),
+                        ("red_mask", c.c_ulong), ("green_mask", c.c_ulong),
+                        ("blue_mask", c.c_ulong), ("obdata", c.c_void_p)]
+
+        self._ximage_type = XImage
+
     def _make_click_through(self, win: int) -> None:
         self.xext.XShapeCombineRectangles(
             self.display, win, self.SHAPE_INPUT, 0, 0, None, 0,
@@ -1071,8 +1347,12 @@ class X11CursorOverlay(_OverlayHealth):
                                   minimum=1, maximum=2048)
         win = self.windows.get(key)
         if win:
-            self.x11.XResizeWindow(self.display, win, clean_size, clean_size)
-            self._make_click_through(win)
+            if self._window_sizes.get(key) != clean_size:
+                self.x11.XResizeWindow(self.display, win, clean_size,
+                                       clean_size)
+                self._make_click_through(win)
+                self._window_sizes[key] = clean_size
+                self._painted.pop(key, None)
             return win
         win = self.x11.XCreateSimpleWindow(
             self.display, self.root, -200, -200, clean_size, clean_size, 0, 0, 0)
@@ -1104,56 +1384,93 @@ class X11CursorOverlay(_OverlayHealth):
             self.display, win, (1 << 11) | (1 << 9), c.byref(attrs))
         self._make_click_through(win)
         self.windows[key] = win
+        self._window_sizes[key] = clean_size
         return win
 
-    def _paint(self, win: int, sprite) -> None:
+    def _place(self, win: int, key: Tuple[str, str],
+               x: int, y: int) -> None:
+        """Move and raise only when something actually changed."""
+        if self._window_pos.get(key) != (x, y):
+            self.x11.XMoveWindow(self.display, win, x, y)
+            self._window_pos[key] = (x, y)
+        if key not in self._mapped:
+            self.x11.XMapRaised(self.display, win)
+            self._mapped.add(key)
+
+    def _paint(self, win: int, sprite,
+               key: Optional[Tuple[str, str]] = None,
+               shape_key: Any = None) -> None:
         c = self.ctypes
         size = _sprite_size(sprite.size[0], minimum=1, maximum=2048)
         if sprite.size[1] != size:
             raise ValueError("cursor sprite must be square")
         rgba = sprite.convert("RGBA")
-        mask = self.x11.XCreatePixmap(self.display, win, size, size, 1)
-        if not mask:
+        # Moving only needs the window moved. Repainting the same
+        # pixels and rebuilding the shape mask every frame was the
+        # main cost of a glide, so an unchanged sprite is skipped.
+        signature = (size, hash(rgba.tobytes()))
+        if key is not None and self._painted.get(key) == signature:
+            return
+        # The bounding shape only needs rebuilding when the sprite
+        # identity changes. A breathing ring step changes pixels,
+        # not identity, and the mask is dilated enough to cover
+        # every ring step, so those frames paint colour only.
+        rebuild_shape = not (
+            key is not None and shape_key is not None
+            and self._shape_painted.get(key) == shape_key)
+        mask = (self.x11.XCreatePixmap(self.display, win, size, size, 1)
+                if rebuild_shape else 0)
+        if rebuild_shape and not mask:
             raise RuntimeError("could not create X11 cursor shape mask")
         mgc = None
+        mask_image = None
         try:
-            mgc = self.x11.XCreateGC(self.display, mask, 0, None)
-            if not mgc:
-                raise RuntimeError("could not create X11 cursor shape context")
-            self.x11.XSetForeground(self.display, mgc, 0)
-            self.x11.XFillRectangle(self.display, mask, mgc, 0, 0, size, size)
-            self.x11.XSetForeground(self.display, mgc, 1)
-            alpha = rgba.getchannel("A").load()
-            for y in range(size):
-                run_start = None
-                for x in range(size + 1):
-                    solid = x < size and alpha[x, y] > 24
-                    if solid and run_start is None:
-                        run_start = x
-                    if not solid and run_start is not None:
-                        self.x11.XFillRectangle(self.display, mask, mgc,
-                                                run_start, y, x - run_start, 1)
-                        run_start = None
-            self.xext.XShapeCombineMask(
-                self.display, win, self.SHAPE_BOUNDING, 0, 0, mask,
-                self.SHAPE_SET)
-            self._make_click_through(win)
+          if rebuild_shape:
+                mgc = self.x11.XCreateGC(self.display, mask, 0, None)
+                if not mgc:
+                    raise RuntimeError("could not create X11 cursor shape context")
+                self.x11.XSetForeground(self.display, mgc, 1)
+                self.x11.XSetBackground(self.display, mgc, 0)
+                # Packed one bit alpha, painted in one XPutImage. The
+                # old code walked every pixel in Python building shape
+                # runs, which for seven trail windows was the single
+                # largest cost in a frame.
+                from PIL import ImageFilter
+                packed = rgba.getchannel("A").filter(
+                    ImageFilter.MaxFilter(7)).point(
+                    _ALPHA_THRESHOLD_LUT).convert("1")
+                packed_data = packed.tobytes()
+                row_bytes = (size + 7) // 8
+                mask_buffer = c.create_string_buffer(packed_data,
+                                                     len(packed_data))
+                mask_image = self.x11.XCreateImage(
+                    self.display, self.visual, 1, 0, 0, mask_buffer,
+                    size, size, 8, row_bytes)
+                if not mask_image:
+                    raise RuntimeError("could not create X11 cursor mask image")
+
+                header = c.cast(mask_image, c.POINTER(self._ximage_type)).contents
+                header.byte_order = 0
+                header.bitmap_unit = 8
+                header.bitmap_bit_order = 1
+                self.x11.XPutImage(self.display, mask, mgc, mask_image,
+                                   0, 0, 0, 0, size, size)
+                header.data = None
+                self.xext.XShapeCombineMask(
+                    self.display, win, self.SHAPE_BOUNDING, 0, 0, mask,
+                    self.SHAPE_SET)
+                self._make_click_through(win)
         finally:
+            if mask_image:
+                self.x11.XDestroyImage(mask_image)
             if mgc:
                 self.x11.XFreeGC(self.display, mgc)
-            self.x11.XFreePixmap(self.display, mask)
-        bgra = bytearray(size * size * 4)
-        px = rgba.load()
-        index = 0
-        for y in range(size):
-            for x in range(size):
-                r, g, b, a = px[x, y]
-                bgra[index] = b
-                bgra[index + 1] = g
-                bgra[index + 2] = r
-                bgra[index + 3] = a
-                index += 4
-        buffer = c.create_string_buffer(bytes(bgra), size * size * 4)
+            if mask:
+                self.x11.XFreePixmap(self.display, mask)
+        r, g, b, a = rgba.split()
+        Image, _, _ = _pil()
+        bgra = Image.merge("RGBA", (b, g, r, a)).tobytes()
+        buffer = c.create_string_buffer(bgra, size * size * 4)
         image = self.x11.XCreateImage(self.display, self.visual, self.depth,
                                       2, 0, buffer, size, size, 32, size * 4)
         if not image:
@@ -1169,20 +1486,12 @@ class X11CursorOverlay(_OverlayHealth):
             if gc:
                 self.x11.XFreeGC(self.display, gc)
 
-            class XImage(c.Structure):
-                _fields_ = [("width", c.c_int), ("height", c.c_int),
-                            ("xoffset", c.c_int), ("format", c.c_int),
-                            ("data", c.c_void_p), ("byte_order", c.c_int),
-                            ("bitmap_unit", c.c_int),
-                            ("bitmap_bit_order", c.c_int),
-                            ("bitmap_pad", c.c_int), ("depth", c.c_int),
-                            ("bytes_per_line", c.c_int),
-                            ("bits_per_pixel", c.c_int),
-                            ("red_mask", c.c_ulong), ("green_mask", c.c_ulong),
-                            ("blue_mask", c.c_ulong), ("obdata", c.c_void_p)]
-
-            c.cast(image, c.POINTER(XImage)).contents.data = None
+            c.cast(image, c.POINTER(self._ximage_type)).contents.data = None
             self.x11.XDestroyImage(image)
+        if key is not None:
+            self._painted[key] = signature
+            if shape_key is not None:
+                self._shape_painted[key] = shape_key
 
     def _render(self, phase: float) -> int:
         if not self.display:
@@ -1193,47 +1502,77 @@ class X11CursorOverlay(_OverlayHealth):
             with self.manager.lock:
                 contexts = list(self.manager.contexts.values())
             live = set()
-            for ctx in contexts:
+            for index, ctx in enumerate(contexts):
+                # Stagger the animation phase per cursor so ring
+                # repaints spread across frames instead of seven
+                # landing in one frame as a visible hitch.
+                ctx_phase = phase + index * 0.041
                 key = (ctx.id, "cursor")
                 live.add(key)
                 win = self._window_for(key)
                 ctx.advance(moment)
                 if not ctx.visible:
-                    self.x11.XUnmapWindow(self.display, win)
+                    if key in self._mapped:
+                        self.x11.XUnmapWindow(self.display, win)
+                        self._mapped.discard(key)
                     continue
                 sprite = render_cursor(
-                    self.size, ctx.state, phase, ctx.pulse_progress(moment),
-                    ctx.current_press_scale(moment))
+                    self.size, ctx.state, ctx_phase, ctx.pulse_progress(moment),
+                    ctx.current_press_scale(moment), color=ctx.color_name,
+                    badge_text=ctx.badge_text)
                 hx, hy = hotspot_offset(self.size, 0.16)
-                self.x11.XMoveWindow(self.display, win,
-                                     int(ctx.x) - hx, int(ctx.y) - hy)
-                self.x11.XMapRaised(self.display, win)
-                self._paint(win, sprite)
+                self._place(win, key, int(ctx.x) - hx, int(ctx.y) - hy)
+                self._paint(win, sprite, key, shape_key=(
+                    ctx.state, ctx.color_name, ctx.badge_text,
+                    round(ctx.current_press_scale(moment), 2),
+                    ctx.pulse_progress(moment) > 0.0))
                 painted += 1
                 if ctx.guide:
                     guide_key = (ctx.id, "guide")
                     live.add(guide_key)
                     guide_win = self._window_for(guide_key, 64)
-                    self.x11.XMoveWindow(self.display, guide_win,
-                                         int(ctx.guide[0]) - 32,
-                                         int(ctx.guide[1]) - 32)
-                    self.x11.XMapRaised(self.display, guide_win)
+                    self._place(guide_win, guide_key,
+                                int(ctx.guide[0]) - 32,
+                                int(ctx.guide[1]) - 32)
                     self._paint(guide_win, render_guide(
-                        64, phase, STATE_STYLE[ctx.state]["accent"]))
-                points = ctx.trail_points(moment)
-                if len(points) > 3:
+                        64, phase, ctx.color if ctx.color_name != "black"
+                        else STATE_STYLE[ctx.state]["accent"]), guide_key)
+                # The fading trail belongs to a drag, like a normal
+                # mouse. Showing it on every glide meant repainting
+                # seven large trail windows a frame, which starved
+                # the arrows themselves and read as lag.
+                points = (ctx.trail_points(moment)
+                          if ctx.current_press_scale(moment) != 1.0
+                          else [])
+                if len(points) > 3 and moment - self._trail_painted_at.get(
+                        (ctx.id, "trail"), 0.0) >= 1.0 / 30.0:
                     trail_key = (ctx.id, "trail")
                     live.add(trail_key)
                     left, top, extent, local = _trail_geometry(points)
                     trail_win = self._window_for(trail_key, extent)
-                    self.x11.XMoveWindow(self.display, trail_win, left, top)
-                    self.x11.XMapRaised(self.display, trail_win)
+                    self._trail_painted_at[trail_key] = moment
+                    self._place(trail_win, trail_key, left, top)
                     self._paint(trail_win, render_trail(
-                        extent, local, STATE_STYLE[ctx.state]["accent"]))
+                        extent, local, ctx.color if ctx.color_name != "black"
+                        else STATE_STYLE[ctx.state]["accent"]), trail_key)
             for key, win in list(self.windows.items()):
-                if key not in live:
+                if key not in live and key[1] != "trail":
                     self.x11.XDestroyWindow(self.display, win)
                     del self.windows[key]
+                    self._painted.pop(key, None)
+                    self._window_sizes.pop(key, None)
+                    self._window_pos.pop(key, None)
+                    self._mapped.discard(key)
+            live_ids = {ctx.id for ctx in contexts}
+            for key, win in list(self.windows.items()):
+                if key[1] == "trail" and key[0] not in live_ids:
+                    self.x11.XDestroyWindow(self.display, win)
+                    del self.windows[key]
+                    self._painted.pop(key, None)
+                    self._window_sizes.pop(key, None)
+                    self._window_pos.pop(key, None)
+                    self._mapped.discard(key)
+                    self._trail_painted_at.pop(key, None)
             self.x11.XFlush(self.display)
             self.frames += 1
         return painted
@@ -1259,13 +1598,15 @@ def bgra_bytes(sprite) -> bytes:
     size = _sprite_size(sprite.size[0], minimum=1, maximum=2048)
     if sprite.size[1] != size:
         raise ValueError("cursor sprite must be square")
+    Image, _, _ = _pil()
+    from PIL import ImageChops
     rgba = sprite.convert("RGBA")
-    out = bytearray()
-    for r, g, b, a in rgba.getdata():
-        out += bytes((b * a // 255, g * a // 255, r * a // 255, a))
-    return bytes(out)
-
-
+    r, g, b, a = rgba.split()
+    # Channel multiply in C instead of a Python loop over every
+    # pixel on every frame.
+    premultiplied = [ImageChops.multiply(channel, a)
+                     for channel in (b, g, r)]
+    return Image.merge("RGBA", premultiplied + [a]).tobytes()
 
 
 class _WindowsTypes:
@@ -1532,7 +1873,11 @@ class WindowsCursorOverlay(_OverlayHealth):
             with self.manager.lock:
                 contexts = list(self.manager.contexts.values())
             live = set()
-            for ctx in contexts:
+            for index, ctx in enumerate(contexts):
+                # Stagger the animation phase per cursor so ring
+                # repaints spread across frames instead of seven
+                # landing in one frame as a visible hitch.
+                ctx_phase = phase + index * 0.041
                 key = (ctx.id, "cursor")
                 live.add(key)
                 win = self._window_for(key)
@@ -1541,8 +1886,9 @@ class WindowsCursorOverlay(_OverlayHealth):
                     self.user32.ShowWindow(win, 0)
                     continue
                 sprite = render_cursor(
-                    self.size, ctx.state, phase, ctx.pulse_progress(moment),
-                    ctx.current_press_scale(moment))
+                    self.size, ctx.state, ctx_phase, ctx.pulse_progress(moment),
+                    ctx.current_press_scale(moment), color=ctx.color_name,
+                    badge_text=ctx.badge_text)
                 hx, hy = hotspot_offset(self.size, 0.16)
                 self._paint(win, sprite, int(ctx.x) - hx, int(ctx.y) - hy)
                 self.user32.ShowWindow(win, 8)

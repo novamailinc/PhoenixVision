@@ -289,7 +289,7 @@ class PhoenixRuntime:
         turns: List[Dict[str, Any]] = []
         partials: List[str] = []
         stop_phrases = {"stop phoenix", "phoenix stop", "pause phoenix", "cancel phoenix"}
-        wake_phrases = ("phoenix", "hey phoenix", "ok phoenix")
+        wake_pattern = r"(?<![a-z0-9])phoenix(?![a-z0-9])"
         awake = not require_wake
         for _index in range(max_turns):
             result = self.listen(seconds)
@@ -303,7 +303,7 @@ class PhoenixRuntime:
                 self.record("voice_stop", {"turns": len(turns)})
                 break
             if not awake:
-                if any(lowered.startswith(phrase) for phrase in wake_phrases):
+                if re.search(wake_pattern, lowered) is not None:
                     awake = True
                     result = {**result, "wake": True}
                 else:

@@ -1,0 +1,352 @@
+{
+  "workers": 7,
+  "reserve_before": 7,
+  "reserve_after": 7,
+  "parallel_tasks_done": 7,
+  "displays": [
+    ":120",
+    ":121",
+    ":122",
+    ":123",
+    ":124",
+    ":125",
+    ":126"
+  ],
+  "clipboards_distinct": 7,
+  "clipboards": {
+    "glint": "glint clipboard only",
+    "ember": "ember clipboard only",
+    "atlas": "atlas clipboard only",
+    "comet": "comet clipboard only",
+    "delta": "delta clipboard only",
+    "flare": "flare clipboard only",
+    "beacon": "beacon clipboard only"
+  },
+  "results": {
+    "glint": {
+      "title": "Editor task",
+      "saved": {
+        "title": "Editor task",
+        "text": "glint gold round 12 working",
+        "history": [
+          "glint gold round 01 working",
+          "glint gold round 02 working",
+          "glint gold round 03 working",
+          "glint gold round 04 working",
+          "glint gold round 05 working",
+          "glint gold round 06 working",
+          "glint gold round 07 working",
+          "glint gold round 08 working",
+          "glint gold round 09 working",
+          "glint gold round 10 working",
+          "glint gold round 11 working",
+          "glint gold round 12 working"
+        ],
+        "clicks": 12,
+        "worker": "glint",
+        "color_name": "gold",
+        "home": "/tmp/phoenix_swarm_proof/glint/home",
+        "display": ":126"
+      },
+      "clipboard": "glint clipboard only",
+      "windows": [
+        "Editor task"
+      ],
+      "cursor": [
+        166,
+        342
+      ],
+      "display": ":126"
+    },
+    "ember": {
+      "title": "Notes task",
+      "saved": {
+        "title": "Notes task",
+        "text": "ember green round 12 working",
+        "history": [
+          "ember green round 01 working",
+          "ember green round 02 working",
+          "ember green round 03 working",
+          "ember green round 04 working",
+          "ember green round 05 working",
+          "ember green round 06 working",
+          "ember green round 07 working",
+          "ember green round 08 working",
+          "ember green round 09 working",
+          "ember green round 10 working",
+          "ember green round 11 working",
+          "ember green round 12 working"
+        ],
+        "clicks": 12,
+        "worker": "ember",
+        "color_name": "green",
+        "home": "/tmp/phoenix_swarm_proof/ember/home",
+        "display": ":124"
+      },
+      "clipboard": "ember clipboard only",
+      "windows": [
+        "Notes task"
+      ],
+      "cursor": [
+        166,
+        342
+      ],
+      "display": ":124"
+    },
+    "atlas": {
+      "title": "Board task",
+      "saved": {
+        "title": "Board task",
+        "text": "atlas blue round 12 working",
+        "history": [
+          "atlas blue round 01 working",
+          "atlas blue round 02 working",
+          "atlas blue round 03 working",
+          "atlas blue round 04 working",
+          "atlas blue round 05 working",
+          "atlas blue round 06 working",
+          "atlas blue round 07 working",
+          "atlas blue round 08 working",
+          "atlas blue round 09 working",
+          "atlas blue round 10 working",
+          "atlas blue round 11 working",
+          "atlas blue round 12 working"
+        ],
+        "clicks": 12,
+        "worker": "atlas",
+        "color_name": "blue",
+        "home": "/tmp/phoenix_swarm_proof/atlas/home",
+        "display": ":120"
+      },
+      "clipboard": "atlas clipboard only",
+      "windows": [
+        "Board task"
+      ],
+      "cursor": [
+        166,
+        342
+      ],
+      "display": ":120"
+    },
+    "comet": {
+      "title": "Mail task",
+      "saved": {
+        "title": "Mail task",
+        "text": "comet orange round 12 working",
+        "history": [
+          "comet orange round 01 working",
+          "comet orange round 02 working",
+          "comet orange round 03 working",
+          "comet orange round 04 working",
+          "comet orange round 05 working",
+          "comet orange round 06 working",
+          "comet orange round 07 working",
+          "comet orange round 08 working",
+          "comet orange round 09 working",
+          "comet orange round 10 working",
+          "comet orange round 11 working",
+          "comet orange round 12 working"
+        ],
+        "clicks": 12,
+        "worker": "comet",
+        "color_name": "orange",
+        "home": "/tmp/phoenix_swarm_proof/comet/home",
+        "display": ":122"
+      },
+      "clipboard": "comet clipboard only",
+      "windows": [
+        "Mail task"
+      ],
+      "cursor": [
+        166,
+        342
+      ],
+      "display": ":122"
+    },
+    "delta": {
+      "title": "Sheet task",
+      "saved": {
+        "title": "Sheet task",
+        "text": "delta indigo round 12 working",
+        "history": [
+          "delta indigo round 01 working",
+          "delta indigo round 02 working",
+          "delta indigo round 03 working",
+          "delta indigo round 04 working",
+          "delta indigo round 05 working",
+          "delta indigo round 06 working",
+          "delta indigo round 07 working",
+          "delta indigo round 08 working",
+          "delta indigo round 09 working",
+          "delta indigo round 10 working",
+          "delta indigo round 11 working",
+          "delta indigo round 12 working"
+        ],
+        "clicks": 12,
+        "worker": "delta",
+        "color_name": "indigo",
+        "home": "/tmp/phoenix_swarm_proof/delta/home",
+        "display": ":123"
+      },
+      "clipboard": "delta clipboard only",
+      "windows": [
+        "Sheet task"
+      ],
+      "cursor": [
+        166,
+        342
+      ],
+      "display": ":123"
+    },
+    "flare": {
+      "title": "Slides task",
+      "saved": {
+        "title": "Slides task",
+        "text": "flare violet round 12 working",
+        "history": [
+          "flare violet round 01 working",
+          "flare violet round 02 working",
+          "flare violet round 03 working",
+          "flare violet round 04 working",
+          "flare violet round 05 working",
+          "flare violet round 06 working",
+          "flare violet round 07 working",
+          "flare violet round 08 working",
+          "flare violet round 09 working",
+          "flare violet round 10 working",
+          "flare violet round 11 working",
+          "flare violet round 12 working"
+        ],
+        "clicks": 12,
+        "worker": "flare",
+        "color_name": "violet",
+        "home": "/tmp/phoenix_swarm_proof/flare/home",
+        "display": ":125"
+      },
+      "clipboard": "flare clipboard only",
+      "windows": [
+        "Slides task"
+      ],
+      "cursor": [
+        166,
+        342
+      ],
+      "display": ":125"
+    },
+    "beacon": {
+      "title": "Browser task",
+      "saved": {
+        "title": "Browser task",
+        "text": "beacon red round 12 working",
+        "history": [
+          "beacon red round 01 working",
+          "beacon red round 02 working",
+          "beacon red round 03 working",
+          "beacon red round 04 working",
+          "beacon red round 05 working",
+          "beacon red round 06 working",
+          "beacon red round 07 working",
+          "beacon red round 08 working",
+          "beacon red round 09 working",
+          "beacon red round 10 working",
+          "beacon red round 11 working",
+          "beacon red round 12 working"
+        ],
+        "clicks": 12,
+        "worker": "beacon",
+        "color_name": "red",
+        "home": "/tmp/phoenix_swarm_proof/beacon/home",
+        "display": ":121"
+      },
+      "clipboard": "beacon clipboard only",
+      "windows": [
+        "Browser task"
+      ],
+      "cursor": [
+        166,
+        342
+      ],
+      "display": ":121"
+    }
+  },
+  "user_cursor_before": [
+    321,
+    234
+  ],
+  "user_cursor_after": [
+    321,
+    234
+  ],
+  "user_cursor_untouched": true,
+  "elapsed_seconds": 96.911,
+  "video_frames": 89,
+  "recording_seconds": 93.839,
+  "rounds_per_worker": 12,
+  "cursor_colors": {
+    "glint": "gold",
+    "ember": "green",
+    "atlas": "blue",
+    "comet": "orange",
+    "delta": "indigo",
+    "flare": "violet",
+    "beacon": "red"
+  },
+  "cursor_color_rgb": {
+    "glint": [
+      202,
+      138,
+      4
+    ],
+    "ember": [
+      22,
+      163,
+      74
+    ],
+    "atlas": [
+      37,
+      99,
+      235
+    ],
+    "comet": [
+      234,
+      88,
+      12
+    ],
+    "delta": [
+      79,
+      70,
+      229
+    ],
+    "flare": [
+      147,
+      51,
+      234
+    ],
+    "beacon": [
+      220,
+      38,
+      38
+    ]
+  },
+  "cursor_badges": {
+    "glint": "G",
+    "ember": "E",
+    "atlas": "A",
+    "comet": "C",
+    "delta": "D",
+    "flare": "F",
+    "beacon": "B"
+  },
+  "state": {
+    "coordinator": "phoenix",
+    "size": 7,
+    "reserve": 7,
+    "working": 0,
+    "cursor_mode": "background",
+    "user_cursor_untouched": true
+  },
+  "windows_proven": false,
+  "windows_reason": "Windows PC qualification pending",
+  "video_duration_seconds": 93.833,
+  "video_fps": 0.9484
+}
